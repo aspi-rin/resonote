@@ -11,10 +11,13 @@ use tempfile::NamedTempFile;
 use thiserror::Error;
 
 use crate::{
+    asr::audio_transcriptions_url,
     models::{DEFAULT_MODEL_ID, is_supported_model},
     openai_compatible::{allows_bearer_auth, chat_completions_url},
     vad::VadConfig,
 };
+
+pub const DEFAULT_OMLX_ENDPOINT: &str = "http://127.0.0.1:8000/v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +101,7 @@ impl Default for AudioSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TranscriptionSettings {
+    pub endpoint: String,
     pub language: String,
     pub model_id: String,
     pub threads: u16,
@@ -261,6 +265,7 @@ impl Default for TranslationSnapshot {
 impl Default for TranscriptionSettings {
     fn default() -> Self {
         Self {
+            endpoint: DEFAULT_OMLX_ENDPOINT.to_owned(),
             language: "auto".to_owned(),
             model_id: DEFAULT_MODEL_ID.to_owned(),
             threads: default_transcription_threads(),
@@ -271,7 +276,7 @@ impl Default for TranscriptionSettings {
 }
 
 const fn default_transcription_threads() -> u16 {
-    if cfg!(target_os = "macos") { 6 } else { 2 }
+    6
 }
 
 /// Private stored settings: the only place API keys live.
@@ -427,6 +432,8 @@ impl AppSettings {
         self.audio = incoming.audio;
         self.desktop = incoming.desktop;
         self.transcription = incoming.transcription;
+        self.transcription.endpoint = self.transcription.endpoint.trim().to_owned();
+        self.transcription.model_id = self.transcription.model_id.trim().to_owned();
         self.meeting_notes.endpoint = incoming.meeting_notes.endpoint.trim().to_owned();
         self.meeting_notes.max_input_characters = incoming.meeting_notes.max_input_characters;
         self.meeting_notes.model = incoming.meeting_notes.model.trim().to_owned();
@@ -471,6 +478,12 @@ impl AppSettings {
                 "transcription threads must be between 1 and 16".to_owned(),
             ));
         }
+        audio_transcriptions_url(&self.transcription.endpoint).map_err(|_| {
+            SettingsError::Validation(
+                "transcription endpoint must be an HTTP URL on localhost or a loopback address"
+                    .to_owned(),
+            )
+        })?;
         if !is_supported_model(&self.transcription.model_id) {
             return Err(SettingsError::Validation(
                 "transcription modelId is not supported".to_owned(),
@@ -779,17 +792,10 @@ fn save_settings_atomic(path: &Path, settings: &AppSettings) -> Result<(), Setti
     Ok(())
 }
 
-/// Windows inherits the current-user ACL of the app config directory.
-#[cfg(unix)]
 fn restrict_to_current_user(path: &Path) -> Result<(), std::io::Error> {
     use std::os::unix::fs::PermissionsExt;
 
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-fn restrict_to_current_user(_path: &Path) -> Result<(), std::io::Error> {
-    Ok(())
 }
 
 #[cfg(test)]
@@ -830,10 +836,9 @@ mod tests {
         let settings = AppSettings::default();
 
         assert_eq!(settings.audio.source, AudioSourceMode::Mixed);
-        #[cfg(target_os = "macos")]
+        assert_eq!(settings.transcription.endpoint, DEFAULT_OMLX_ENDPOINT);
+        assert_eq!(settings.transcription.model_id, DEFAULT_MODEL_ID);
         assert_eq!(settings.transcription.threads, 6);
-        #[cfg(not(target_os = "macos"))]
-        assert_eq!(settings.transcription.threads, 2);
         assert!(settings.translation.enabled);
         assert_eq!(settings.translation.endpoint, "http://127.0.0.1:8000/v1");
         assert_eq!(settings.translation.model, "Hy-MT2-1.8B");
@@ -897,11 +902,36 @@ mod tests {
     }
 
     #[test]
-    fn replaces_the_removed_parakeet_model_in_existing_settings() {
+    fn adds_the_local_omlx_endpoint_to_older_configuration_files() {
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value
+            .get_mut("transcription")
+            .and_then(serde_json::Value::as_object_mut)
+            .unwrap()
+            .remove("endpoint");
+
+        let settings: AppSettings = serde_json::from_value(value).unwrap();
+
+        assert_eq!(settings.transcription.endpoint, DEFAULT_OMLX_ENDPOINT);
+        settings.validate().unwrap();
+    }
+
+    #[test]
+    fn transcription_accepts_only_local_omlx_endpoints() {
+        let mut settings = AppSettings::default();
+        settings.transcription.endpoint = "https://provider.example/v1".to_owned();
+        assert!(settings.validate().is_err());
+
+        settings.transcription.endpoint = "http://localhost:8000/v1".to_owned();
+        settings.validate().unwrap();
+    }
+
+    #[test]
+    fn replaces_a_legacy_built_in_model_in_existing_settings() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
         let mut settings = AppSettings::default();
-        settings.transcription.model_id = "parakeet-tdt-ctc-0.6b-ja-int8".to_owned();
+        settings.transcription.model_id = "qwen3-asr-0.6b-int8".to_owned();
         save_settings_atomic(&path, &settings).unwrap();
 
         let store = SettingsStore::open(path).unwrap();

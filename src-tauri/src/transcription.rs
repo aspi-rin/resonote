@@ -6,16 +6,16 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use chrono::Utc;
 use thiserror::Error;
 
 use crate::{
-    asr::{AsrError, SherpaAsrRecognizer},
+    asr::{AsrError, OmlxAsrRecognizer},
     audio::{RecoverableWavWriter, TARGET_SAMPLE_RATE, WavError},
-    models::{ModelError, ModelManager},
+    models::{DEFAULT_MODEL_ID, ModelError, ModelManager, is_supported_model},
     session_lifecycle::SessionLifecycle,
     settings::{TranscriptionSettings, TranslationSnapshot},
     vad::SpeechSegment,
@@ -125,11 +125,18 @@ impl TranscriptionService {
         let path = session_dir.join(DOCUMENT_NAME);
         let mut document = if path.exists() {
             let mut document = load_document(&path)?;
+            if !is_supported_model(&document.model_id) {
+                document.endpoint = settings.endpoint.clone();
+                document.model_id = settings.model_id.clone();
+                document.threads = settings.threads;
+                document.unload_after_idle_minutes = settings.unload_after_idle_minutes;
+            }
             document.forced_language = settings.language.clone();
             document.translation = translation.clone();
             document
         } else {
             TranscriptDocument {
+                endpoint: settings.endpoint.clone(),
                 forced_language: settings.language.clone(),
                 model_id: settings.model_id.clone(),
                 schema_version: 1,
@@ -239,6 +246,11 @@ impl TranscriptionService {
                 }
             }
             if document.segments.iter().any(is_retryable) {
+                if !is_supported_model(&document.model_id) {
+                    document.endpoint = crate::settings::DEFAULT_OMLX_ENDPOINT.to_owned();
+                    document.model_id = DEFAULT_MODEL_ID.to_owned();
+                    changed = true;
+                }
                 document.status = TranscriptDocumentStatus::Pending;
                 self.inner
                     .known_sessions
@@ -308,12 +320,10 @@ impl TranscriptionInner {
 }
 
 struct CachedRecognizer {
-    idle_timeout: Duration,
+    endpoint: String,
     language: Option<String>,
-    last_used: Instant,
     model_id: String,
-    recognizer: SherpaAsrRecognizer,
-    threads: u16,
+    recognizer: OmlxAsrRecognizer,
 }
 
 fn worker_loop(inner: Arc<TranscriptionInner>, receiver: crossbeam_channel::Receiver<()>) {
@@ -349,18 +359,6 @@ fn worker_loop(inner: Arc<TranscriptionInner>, receiver: crossbeam_channel::Rece
                 }),
             }
         }
-        if cached
-            .as_ref()
-            .is_some_and(|recognizer| recognizer.last_used.elapsed() >= recognizer.idle_timeout)
-        {
-            cached = None;
-            inner.publish(|status| {
-                status.model_loaded = false;
-                if status.pending_segments == 0 {
-                    status.phase = TranscriptionPhase::Idle;
-                }
-            });
-        }
     }
     drop(cached);
 }
@@ -390,7 +388,7 @@ fn process_session(
         return Ok(false);
     };
 
-    match inner.manager.installed_model(&document.model_id) {
+    match inner.manager.installed_vad_path(&document.model_id) {
         Ok(_) => {}
         Err(ModelError::NotInstalled(_)) => {
             inner.publish(|status| {
@@ -435,9 +433,6 @@ fn process_session(
         .expect("recognizer was initialized")
         .recognizer
         .transcribe_wav(&audio_path);
-    if let Some(recognizer) = cached.as_mut() {
-        recognizer.last_used = Instant::now();
-    }
 
     let (session_id, translation_settings, resolved_snapshot, retryable) = {
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -520,8 +515,8 @@ fn ensure_recognizer(
 ) -> Result<(), TranscriptionError> {
     let language = asr_language(&document.forced_language).map(str::to_owned);
     let reusable = cached.as_ref().is_some_and(|recognizer| {
-        recognizer.model_id == document.model_id
-            && recognizer.threads == document.threads
+        recognizer.endpoint == document.endpoint
+            && recognizer.model_id == document.model_id
             && recognizer.language == language
     });
     if reusable {
@@ -534,21 +529,13 @@ fn ensure_recognizer(
         status.model_loaded = false;
         status.phase = TranscriptionPhase::LoadingModel;
     });
-    let recognizer = SherpaAsrRecognizer::load(
-        &inner.manager,
-        &document.model_id,
-        document.threads,
-        language.as_deref(),
-    )?;
+    let recognizer =
+        OmlxAsrRecognizer::load(&document.endpoint, &document.model_id, language.as_deref())?;
     *cached = Some(CachedRecognizer {
-        idle_timeout: Duration::from_secs(
-            u64::from(document.unload_after_idle_minutes).saturating_mul(60),
-        ),
+        endpoint: document.endpoint.clone(),
         language,
-        last_used: Instant::now(),
         model_id: document.model_id.clone(),
         recognizer,
-        threads: document.threads,
     });
     inner.publish(|status| status.model_loaded = true);
     Ok(())

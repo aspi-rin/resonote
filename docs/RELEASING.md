@@ -1,6 +1,6 @@
 # Release Checklist
 
-Resonote must be built and packaged on their respective target operating systems. Signing and compiling ScreenCaptureKit code for macOS requires Xcode and the macOS SDK.
+Build and package Resonote on macOS. Use Xcode or the Command Line Tools with the macOS SDK.
 
 ## 1. Pre-Release Verification
 
@@ -13,6 +13,13 @@ git status --short
 ```
 
 `npm run verify` runs TypeScript validation, Vite production build, Rust formatting checks, Clippy, Rust unit tests, and the frontend Vitest suite.
+
+If the linker reports a missing Swift compatibility library with Command Line Tools, add the selected toolchain's macOS Swift libraries for that shell and rerun verification.
+
+```bash
+export LIBRARY_PATH="$(dirname "$(dirname "$(xcrun --find swiftc)")")/lib/swift/macosx${LIBRARY_PATH:+:$LIBRARY_PATH}"
+npm run verify
+```
 
 ### Device-Dependent Tests
 The following tests require physical audio devices and are ignored by default. Run them manually:
@@ -31,7 +38,7 @@ cargo test --manifest-path src-tauri/Cargo.toml switches_default_sources_while_r
 - **Stability**: Record for 2+ hours to verify memory and CPU stability.
 - **Formats**: Test FLAC, WAV, and custom directory outputs.
 - **Recovery**: Kill the app process while recording; ensure audio is repaired and marked as "recovered" upon restart.
-- **Transcription**: Model downloading, pause/resume, offline transcription, and idle unloading.
+- **Transcription**: Silero VAD preparation, oMLX unavailable and recovery paths, and real speech through `/v1/audio/transcriptions` on the configured exact model.
 - **Desktop integration**: Tray actions, close-to-tray, single-instance behavior, and auto-start on login.
 
 ## 2. Version Bump
@@ -51,12 +58,7 @@ Generate installation packages:
 # Package for all formats on the current OS
 npm run bundle
 
-# Package specific formats
-# Windows:
-npm run tauri build -- --bundles nsis
-npm run tauri build -- --bundles msi
-
-# macOS:
+# Build the macOS application and disk image:
 npm run tauri build -- --bundles app,dmg
 ```
 
@@ -64,7 +66,6 @@ npm run tauri build -- --bundles app,dmg
 
 ## 4. Signing
 
-- **Windows**: Use a valid Code Signing Certificate configured via Tauri's `windows.signCommand` or a CI pipeline. Never commit signing credentials.
 - **macOS**: Sign with a Developer ID Application certificate, enable hardened runtime, and notarize via Apple.
 
 ## 5. Auto-Updater

@@ -761,7 +761,7 @@ impl MeetingNotesInner {
 enum TranscriptFile {
     Corrupt,
     Missing,
-    Present(TranscriptDocument),
+    Present(Box<TranscriptDocument>),
 }
 
 impl TranscriptFile {
@@ -791,7 +791,7 @@ fn read_transcript(session_dir: &Path) -> TranscriptFile {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<TranscriptDocument>(&bytes).ok())
     {
-        Some(document) => TranscriptFile::Present(document),
+        Some(document) => TranscriptFile::Present(Box::new(document)),
         None => TranscriptFile::Corrupt,
     }
 }

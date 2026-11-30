@@ -8,10 +8,9 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
 use super::{
-    ArtifactKind, ArtifactSpec, InstallMarker, InstalledArtifact, ModelDownloadPhase,
-    ModelDownloadStatus, ModelError, ModelPackageSpec,
+    ArtifactSpec, InstallMarker, InstalledArtifact, ModelDownloadPhase, ModelDownloadStatus,
+    ModelError, ModelPackageSpec,
 };
-use crate::model_package;
 
 pub(super) fn missing_status(model_id: &str, total: u64) -> ModelDownloadStatus {
     ModelDownloadStatus {
@@ -28,11 +27,6 @@ pub(super) fn partial_downloaded_bytes(directory: &Path, spec: &ModelPackageSpec
     spec.artifacts
         .iter()
         .map(|artifact| {
-            if artifact.kind == ArtifactKind::ModelArchive
-                && model_package::is_ready(directory, spec.model_directory, &spec.required_files)
-            {
-                return artifact.size;
-            }
             let final_path = directory.join(&artifact.file_name);
             if final_path
                 .metadata()
@@ -68,15 +62,12 @@ pub(super) fn file_matches(path: &Path, artifact: &ArtifactSpec) -> Result<bool,
     }
 }
 
-pub(super) fn file_has_expected_size(path: &Path, artifact: &ArtifactSpec) -> bool {
+fn file_has_expected_size(path: &Path, artifact: &ArtifactSpec) -> bool {
     path.metadata()
         .is_ok_and(|item| item.is_file() && item.len() == artifact.size)
 }
 
 pub(super) fn replace_with(final_path: &Path, replacement: &Path) -> Result<(), ModelError> {
-    if final_path.exists() {
-        fs::remove_file(final_path)?;
-    }
     fs::rename(replacement, final_path)?;
     Ok(())
 }

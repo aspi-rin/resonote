@@ -174,15 +174,15 @@ describe("current and snapshot context", () => {
     renderDetail();
     selectDetailTab(t, "tabContext");
 
-    expect((screen.getByLabelText(t("contextTitle")) as HTMLInputElement).value).toBe("当前会议标题");
+    expect((screen.getByLabelText(t("meetingContext")) as HTMLTextAreaElement).value).toContain("当前会议标题");
     const current = screen.getByText(t("contextCurrentGlobal")).closest(".context-block") as HTMLElement;
-    expect(within(current).getByText("当前全局背景")).toBeTruthy();
-    expect(within(current).getByText(t("contextKnowledge"))).toBeTruthy();
+    expect(within(current).getByText(/当前全局背景/)).toBeTruthy();
+    expect(within(current).getByText(t("contextFreeText"))).toBeTruthy();
 
     const snapshot = screen.getByText(t("contextSnapshot")).closest(".context-block") as HTMLElement;
     expect(snapshot.classList.contains("snapshot")).toBe(true);
-    expect(within(snapshot).getByText("快照全局背景")).toBeTruthy();
-    expect(within(snapshot).getByText("快照会议标题")).toBeTruthy();
+    expect(within(snapshot).getByText(/快照全局背景/)).toBeTruthy();
+    expect(within(snapshot).getByText(/快照会议标题/)).toBeTruthy();
     expect(within(snapshot).queryByText("当前全局背景")).toBeNull();
   });
 

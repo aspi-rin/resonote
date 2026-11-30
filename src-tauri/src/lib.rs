@@ -1,5 +1,5 @@
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-compile_error!("Resonote currently supports only Windows and macOS");
+#[cfg(not(target_os = "macos"))]
+compile_error!("Resonote currently supports macOS only");
 
 use serde::Serialize;
 use std::sync::Arc;
@@ -15,7 +15,6 @@ pub mod history;
 pub mod meeting_notes;
 pub mod meeting_notes_document;
 pub mod meeting_notes_pipeline;
-mod model_package;
 pub mod models;
 pub mod openai_compatible;
 pub mod provider_check;

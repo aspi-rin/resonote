@@ -13,8 +13,6 @@ use reqwest::{StatusCode, blocking::Client, header::RANGE};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::model_package;
-
 #[path = "model_catalog.rs"]
 mod catalog;
 #[path = "model_files.rs"]
@@ -23,34 +21,18 @@ mod files;
 pub use catalog::model_catalog;
 use catalog::model_spec;
 use files::{
-    file_has_expected_size, file_matches, missing_status, partial_downloaded_bytes, partial_path,
-    replace_with, save_marker, verify_sha256,
+    file_matches, missing_status, partial_downloaded_bytes, partial_path, replace_with,
+    save_marker, verify_sha256,
 };
 
-pub const DEFAULT_MODEL_ID: &str = "qwen3-asr-0.6b-int8";
+pub const DEFAULT_MODEL_ID: &str = "mlx-community--Qwen3-ASR-1.7B-8bit";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 pub type ModelStatusObserver = Arc<dyn Fn(ModelDownloadStatus) + Send + Sync + 'static>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ArtifactKind {
-    ModelArchive,
-    ModelFile,
-    VadModel,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModelFamily {
-    FunAsrNano,
-    Qwen3Asr,
-    Whisper,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactSpec {
     pub file_name: String,
-    pub kind: ArtifactKind,
     pub sha256: String,
     pub size: u64,
     pub url: String,
@@ -60,10 +42,7 @@ pub struct ArtifactSpec {
 pub struct ModelPackageSpec {
     pub artifacts: Vec<ArtifactSpec>,
     pub display_name: String,
-    pub family: ModelFamily,
     pub id: String,
-    pub model_directory: &'static str,
-    pub required_files: Vec<&'static str>,
     pub revision: String,
 }
 
@@ -94,15 +73,6 @@ pub struct ModelDownloadStatus {
     pub model_id: String,
     pub phase: ModelDownloadPhase,
     pub total_bytes: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstalledModel {
-    pub directory: PathBuf,
-    pub family: ModelFamily,
-    pub model_id: String,
-    pub revision: String,
-    pub vad_model: PathBuf,
 }
 
 pub fn is_supported_model(model_id: &str) -> bool {
@@ -195,20 +165,12 @@ impl ModelManager {
         self.install_package(&spec)
     }
 
-    pub fn installed_model(&self, model_id: &str) -> Result<InstalledModel, ModelError> {
+    pub fn installed_vad_path(&self, model_id: &str) -> Result<PathBuf, ModelError> {
         let spec = model_spec(model_id)?;
         if self.read_valid_marker(&spec)?.is_none() {
             return Err(ModelError::NotInstalled(model_id.to_owned()));
         }
-        let package = self.package_dir(&spec);
-        let model = model_package::model_directory(&package, spec.model_directory);
-        Ok(InstalledModel {
-            directory: model,
-            family: spec.family,
-            model_id: spec.id,
-            revision: spec.revision,
-            vad_model: package.join("silero_vad.onnx"),
-        })
+        Ok(self.package_dir(&spec).join("silero_vad.onnx"))
     }
 
     pub fn cancel_install(&self) {
@@ -234,9 +196,7 @@ impl ModelManager {
                 return self.cancelled(spec, completed, total);
             }
             let final_path = package.join(&artifact.file_name);
-            let extracted = artifact.kind == ArtifactKind::ModelArchive
-                && model_package::is_ready(&package, spec.model_directory, &spec.required_files);
-            if extracted || file_matches(&final_path, artifact)? {
+            if file_matches(&final_path, artifact)? {
                 completed += artifact.size;
                 continue;
             }
@@ -265,29 +225,6 @@ impl ModelManager {
                 return Err(error);
             }
             completed += artifact.size;
-        }
-        if !model_package::is_ready(&package, spec.model_directory, &spec.required_files) {
-            let archive = spec
-                .artifacts
-                .iter()
-                .find(|item| item.kind == ArtifactKind::ModelArchive)
-                .ok_or(ModelError::IncompleteCatalog)?;
-            model_package::prepare(
-                &package,
-                &package.join(&archive.file_name),
-                spec.model_directory,
-                &spec.required_files,
-            )?;
-        }
-        for archive in spec
-            .artifacts
-            .iter()
-            .filter(|item| item.kind == ArtifactKind::ModelArchive)
-        {
-            let archive_path = package.join(&archive.file_name);
-            if archive_path.exists() {
-                fs::remove_file(archive_path)?;
-            }
         }
         save_marker(&package.join("install.json"), spec)?;
         let status = ModelDownloadStatus {
@@ -414,7 +351,6 @@ impl ModelManager {
         if marker.model_id != spec.id
             || marker.revision != spec.revision
             || marker.artifacts.len() != spec.artifacts.len()
-            || !model_package::is_ready(&package, spec.model_directory, &spec.required_files)
         {
             return Ok(None);
         }
@@ -424,16 +360,7 @@ impl ModelManager {
                     && item.sha256 == artifact.sha256
                     && item.size == artifact.size
             });
-            let artifact_is_valid = match artifact.kind {
-                ArtifactKind::ModelArchive => true,
-                ArtifactKind::ModelFile => {
-                    file_has_expected_size(&package.join(&artifact.file_name), artifact)
-                }
-                ArtifactKind::VadModel => {
-                    file_matches(&package.join(&artifact.file_name), artifact)?
-                }
-            };
-            if !marked || !artifact_is_valid {
+            if !marked || !file_matches(&package.join(&artifact.file_name), artifact)? {
                 return Ok(None);
             }
         }
@@ -477,14 +404,10 @@ pub enum ModelError {
         expected: String,
         file: String,
     },
-    #[error("model catalog is incomplete")]
-    IncompleteCatalog,
     #[error("another model installation is already running")]
     InstallInProgress,
     #[error("failed to access model storage: {0}")]
     Io(#[from] std::io::Error),
-    #[error("model package is missing required asset: {0}")]
-    MissingModelAsset(String),
     #[error("model '{0}' is not installed")]
     NotInstalled(String),
     #[error("failed to parse model install marker: {0}")]
@@ -499,8 +422,6 @@ pub enum ModelError {
         expected: u64,
         file: String,
     },
-    #[error("model archive contains an unsafe entry: {0}")]
-    UnsafeArchive(String),
     #[error("unknown model '{0}'")]
     UnknownModel(String),
 }

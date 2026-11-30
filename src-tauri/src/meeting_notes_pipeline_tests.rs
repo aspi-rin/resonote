@@ -50,6 +50,7 @@ fn transcript(
     segments: Vec<TranscriptSegment>,
 ) -> TranscriptDocument {
     TranscriptDocument {
+        endpoint: crate::settings::DEFAULT_OMLX_ENDPOINT.to_owned(),
         forced_language: "auto".to_owned(),
         model_id: "qwen3-asr".to_owned(),
         schema_version: 1,

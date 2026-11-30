@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
 use super::{DOCUMENT_NAME, TranscriptionError};
-use crate::{audio::TARGET_SAMPLE_RATE, settings::TranslationSnapshot};
+use crate::{
+    audio::TARGET_SAMPLE_RATE,
+    settings::{DEFAULT_OMLX_ENDPOINT, TranslationSnapshot},
+};
 
 const MAX_ATTEMPTS: u32 = 3;
 
@@ -80,6 +83,8 @@ pub struct TranscriptSegmentUpdate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptDocument {
+    #[serde(default = "default_omlx_endpoint")]
+    pub endpoint: String,
     pub forced_language: String,
     pub model_id: String,
     pub schema_version: u32,
@@ -91,6 +96,10 @@ pub struct TranscriptDocument {
     pub translation: TranslationSnapshot,
     pub unload_after_idle_minutes: u32,
     pub updated_at: DateTime<Utc>,
+}
+
+fn default_omlx_endpoint() -> String {
+    DEFAULT_OMLX_ENDPOINT.to_owned()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

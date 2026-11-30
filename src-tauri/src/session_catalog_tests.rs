@@ -54,12 +54,7 @@ fn refuses_a_session_that_is_only_reachable_through_a_symlink() {
     let catalog = catalog(directory.path());
     catalog.register_root(&root).unwrap();
 
-    #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
-    #[cfg(windows)]
-    if std::os::windows::fs::symlink_dir(&outside, root.join("linked")).is_err() {
-        return;
-    }
 
     assert!(matches!(
         catalog.resolve("session-1"),

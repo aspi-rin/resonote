@@ -1,30 +1,28 @@
 # Resonote
 
-Resonote is a secure, local-first audio recorder and voice transcription tool for Windows and macOS, built with Tauri and sherpa-onnx.
+Resonote is a local audio recorder and transcription app for macOS 13+, built with Tauri, Silero VAD, and a local [oMLX](https://github.com/jundot/omlx) speech service.
 
 ## Key Features
 
 - **Local Recording**: Captures system-default microphone audio, system audio, or a mix of both, with live source switching during recording.
-- **Offline Transcription**: Powered by Silero VAD with selectable Qwen3-ASR 0.6B and 1.7B models via `sherpa-onnx`, running entirely on your machine.
+- **Local Transcription**: Resonote uses sherpa-onnx to run the Silero voice activity detector. It saves speech segments as WAV files. For quiet recordings with sparse speech detection, it also queues windows of up to 10.24 seconds. A loopback-only oMLX endpoint transcribes every selected segment with Qwen3-ASR 1.7B 8-bit.
 - **Local Translation**: Translates each completed sentence through a configurable OpenAI-compatible endpoint. The default is `http://127.0.0.1:8000/v1` with `Hy-MT2-1.8B`.
 - **Meeting Notes** (optional): Cleans up a finished transcript and writes a structured summary through its own OpenAI-compatible endpoint, guided by reusable global context and per-meeting background notes.
 - **Robust Storage**: Saves audio in streaming FLAC or recoverable WAV format, with auto-segmentation (1–1440 min) and auto-recovery after abnormal exits.
-- **Privacy First**: Zero telemetry. Audio and speech recognition stay local; only translation and meeting notes send text to the endpoints you configure.
-- **Cross-Platform**: Support for dark/light themes, system tray, launch on startup, and responsive layout.
+- **Privacy First**: Zero telemetry. The ASR endpoint is restricted to localhost or a loopback address, so audio and recognition stay on the same machine.
+- **Mac desktop**: Light and dark themes, menu bar controls, and launch at login.
 
-## Supported Platforms
+## Mac requirements
 
-| Platform | Mic | System Audio | Notes |
-| --- | --- | --- | --- |
-| Windows 10/11 | WASAPI | WASAPI Loopback | Pre-built sherpa-onnx supports x64 |
-| macOS 13+ | CoreAudio | ScreenCaptureKit | Requires Mic & Screen Recording permissions (audio only) |
+Resonote requires macOS 13 or later. Allow Microphone access to record your mic and Screen Recording access to capture system audio through ScreenCaptureKit. The app records audio only.
 
 ## Quick Start
 
-1. **Configure**: Open **Settings** to choose the output directory, audio format, transcription model, and translation language or endpoint.
-2. **Download Model**: Download the selected offline ASR model from the **Transcription model** settings section.
-3. **Record**: Go to **Record** and click **Start**. The audio source can be switched while recording; real-time transcripts and translations appear in the live panel.
-4. **History**: View transcripts and translations, generate meeting notes for a finished recording, manage recordings, or open output folders in **History**.
+1. **Start oMLX**: Load `mlx-community/Qwen3-ASR-1.7B-8bit` and expose the OpenAI-compatible API on `http://127.0.0.1:8000/v1`. Resonote requests it with the oMLX model id `mlx-community--Qwen3-ASR-1.7B-8bit`.
+2. **Configure**: Open **Settings** to choose the output directory, audio format, oMLX endpoint, transcription model, and translation settings.
+3. **Prepare Voice Detection**: Download the pinned 644 KB Silero VAD asset from the **Transcription model** settings section.
+4. **Record**: Go to **Record** and click **Start**. The audio source can be switched while recording; real-time transcripts and translations appear in the live panel.
+5. **History**: View transcripts and translations, generate meeting notes for a finished recording, manage recordings, or open output folders in **History**.
 
 ## File Structure
 
@@ -52,7 +50,7 @@ Recordings are organized under `year/month/day/Session_ID`:
 ### Commands
 ```bash
 # Install dependencies
-npm install
+npm ci
 
 # Run frontend preview only (with mock data)
 npm run dev
@@ -68,8 +66,9 @@ For architecture details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). For 
 
 ## Privacy & Security
 
-- **Local by Default**: Recording, ASR, and every audio file stay on the machine. Both configurable endpoints default to loopback.
-- **What Leaves the Machine**: Translation sends one transcript sentence per request. Meeting notes send the transcript text plus your global and meeting context. Nothing else is transmitted — audio is never uploaded, and both features are used only against the endpoints you configure in Settings.
-- **API Keys**: Each endpoint takes an optional API key, stored locally in `settings.json` and bound to the endpoint it was saved for. The Settings form shows the key for its own endpoint so you can check or reveal it; keys are never written into recording folders or logged.
-- **Safe Downloads**: Models are checked against SHA-256 hashes and securely extracted.
+- **Local by Default**: Recording files stay on disk. Each speech segment is uploaded only to the configured loopback oMLX endpoint; translation and meeting-notes endpoints also default to loopback.
+- **Endpoint Payloads**: ASR sends one speech-segment WAV per request. Translation sends one transcript sentence. Meeting notes send transcript text plus global and meeting context.
+- **API Keys**: Translation and meeting-notes endpoints take optional API keys, stored locally in `settings.json` and bound to the endpoint they were saved for. ASR expects an unauthenticated oMLX endpoint on loopback. Keys are never written into recording folders or logged.
+- **Safe Downloads**: The local Silero VAD asset is pinned and checked against its SHA-256 hash.
+- **Legacy ASR Cache**: Upgrades leave old model directories under `~/Library/Application Support/app.resonote.desktop/models/` on macOS. Each old directory also contains its own Silero VAD copy. Run the upgraded Resonote first, click **Prepare Voice Detection**, and wait for **Voice detection ready**; this creates `mlx-community--Qwen3-ASR-1.7B-8bit/omlx-qwen3-asr-1.7b-8bit-silero-vad-1/silero_vad.onnx`. Then quit Resonote and manually remove the legacy `parakeet-tdt-ctc-0.6b-ja-int8`, `qwen3-asr-0.6b-int8`, `qwen3-asr-1.7b-int8`, `funasr-nano-int8`, and `whisper-large-v3-int8` directories if you want to reclaim their disk space.
 - **Sandboxed WebView**: Uses minimal Tauri capabilities to restrict unauthorized file system or network access.

@@ -88,8 +88,9 @@ export function transcriptSegment(overrides: Partial<TranscriptSegment> = {}): T
 
 export function transcriptDocument(segments: TranscriptSegment[] = [transcriptSegment()], overrides: Partial<TranscriptDocument> = {}): TranscriptDocument {
   return {
+    endpoint: "http://127.0.0.1:8000/v1",
     forcedLanguage: "auto",
-    modelId: "qwen3-asr-0.6b-int8",
+    modelId: "mlx-community--Qwen3-ASR-1.7B-8bit",
     schemaVersion: 1,
     segments,
     sessionId: SESSION_ID,
@@ -250,7 +251,7 @@ export function scriptAppDefaults(options: AppScript = {}) {
   const analysis = options.analysis ?? analysisView();
   script("get_settings", () => settings);
   script("get_recording_status", () => DEFAULT_RECORDING_STATUS);
-  script("list_transcription_models", () => [{ displayName: "Qwen3-ASR 0.6B INT8", id: settings.transcription.modelId, totalBytes: 879_346_277 }]);
+  script("list_transcription_models", () => [{ displayName: "oMLX · Qwen3-ASR 1.7B 8-bit", id: settings.transcription.modelId, totalBytes: 643_854 }]);
   script("get_model_status", () => ({ ...DEFAULT_MODEL_STATUS, phase: "downloaded" }));
   script("get_transcription_status", () => DEFAULT_TRANSCRIPTION_STATUS);
   script("list_recording_history", () => options.history ?? []);

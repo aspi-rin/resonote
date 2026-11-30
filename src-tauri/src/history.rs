@@ -297,19 +297,6 @@ fn collect_named_files(
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
-fn open_directory(path: &Path) -> Result<(), HistoryError> {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Command::new("explorer.exe")
-        .arg(path)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()?;
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
 fn open_directory(path: &Path) -> Result<(), HistoryError> {
     Command::new("open").arg(path).spawn()?;
     Ok(())
@@ -468,6 +455,7 @@ mod tests {
 
     fn write_transcript(session_dir: &Path, session_id: &str) {
         let document = TranscriptDocument {
+            endpoint: crate::settings::DEFAULT_OMLX_ENDPOINT.to_owned(),
             forced_language: "auto".to_owned(),
             model_id: "qwen3-asr-0.6b-int8".to_owned(),
             schema_version: 1,

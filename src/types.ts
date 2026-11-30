@@ -44,6 +44,7 @@ export interface AppSettings {
     requestTimeoutSeconds: number;
   };
   transcription: {
+    endpoint: string;
     language: string;
     modelId: string;
     threads: number;
@@ -159,6 +160,7 @@ export interface TranslationDocument {
 }
 
 export interface TranscriptDocument {
+  endpoint: string;
   forcedLanguage: string;
   modelId: string;
   schemaVersion: number;
@@ -551,8 +553,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
     verified: false,
   },
   transcription: {
+    endpoint: "http://127.0.0.1:8000/v1",
     language: "auto",
-    modelId: "qwen3-asr-0.6b-int8",
+    modelId: "mlx-community--Qwen3-ASR-1.7B-8bit",
     threads: 6,
     unloadAfterIdleMinutes: 10,
     vad: {
@@ -629,7 +632,7 @@ export const DEFAULT_MODEL_STATUS: ModelDownloadStatus = {
   currentFile: null,
   downloadedBytes: 0,
   error: null,
-  modelId: "qwen3-asr-0.6b-int8",
+  modelId: "mlx-community--Qwen3-ASR-1.7B-8bit",
   phase: "missing",
   totalBytes: 0,
 };

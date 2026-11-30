@@ -39,6 +39,7 @@ import {
   providerDirty,
   providerTestState,
   secretBlocksSave,
+  simplifyGlobalContext,
   type AnalysisStatus,
   type ProviderFetchProps,
   type ProviderKeyProps,
@@ -88,10 +89,7 @@ interface LiveTranscript {
 
 const EMPTY_GLOBAL_CONTEXT_DOCUMENT: GlobalContextDocument = { content: EMPTY_GLOBAL_CONTEXT, revision: 0, schemaVersion: 1, updatedAt: "" };
 const FALLBACK_MODEL_CATALOG: ModelCatalogEntry[] = [
-  { displayName: "Qwen3-ASR 0.6B INT8 · Multilingual", id: "qwen3-asr-0.6b-int8", totalBytes: 879_346_277 },
-  { displayName: "Qwen3-ASR 1.7B INT8 · High accuracy", id: "qwen3-asr-1.7b-int8", totalBytes: 2_404_866_275 },
-  { displayName: "FunASR-Nano INT8 · Chinese, English, Japanese", id: "funasr-nano-int8", totalBytes: 842_374_465 },
-  { displayName: "Whisper Large-v3 INT8 · Multilingual", id: "whisper-large-v3-int8", totalBytes: 1_069_126_342 },
+  { displayName: "oMLX · Qwen3-ASR 1.7B 8-bit", id: "mlx-community--Qwen3-ASR-1.7B-8bit", totalBytes: 643_854 },
 ];
 
 const KEEP_SECRETS: SettingsSecretUpdates = { meetingNotesApiKey: { action: "keep" }, translationApiKey: { action: "keep" } };
@@ -319,7 +317,7 @@ export function App() {
     setBusy(true);
     setGlobalNotice(null);
     try {
-      const document = await invoke<GlobalContextDocument>("save_global_context", { content: globalDraft, expectedGlobalContextRevision: globalContext.revision });
+      const document = await invoke<GlobalContextDocument>("save_global_context", { content: simplifyGlobalContext(globalDraft, t), expectedGlobalContextRevision: globalContext.revision });
       setGlobalContext(document);
       setGlobalDraft(document.content);
       if (expandedRef.current) void loadAnalysis(expandedRef.current);
@@ -770,20 +768,20 @@ export function App() {
 
   return (
     <div class="app-layout">
-      <aside class="sidebar">
-        <div class="brand"><div class="brand-mark"><Icon name="wave" /></div><div><strong>Resonote</strong><span>{t("appTagline")}</span></div></div>
+      <header class="sidebar">
+        <div class="brand"><div class="brand-mark"><Icon name="wave" /></div><strong>Resonote</strong></div>
         <nav class="nav-list" aria-label="Primary">
           <NavButton active={tab === "record"} icon="mic" label={t("record")} onClick={() => setTab("record")} />
           <NavButton active={tab === "history"} icon="history" label={t("history")} onClick={() => { setTab("history"); void refreshHistory(); }} />
           <NavButton active={tab === "settings"} icon="gear" label={t("settings")} onClick={() => setTab("settings")} />
         </nav>
         <span class="version">{t("version")} {version}</span>
-      </aside>
+      </header>
 
-      <main class="main-panel">
-        <div class="main-content">
+      <main class="main-panel" tabIndex={0} aria-label={t(tab)}>
+        <div class={`main-content ${tab === "record" ? "record-content" : ""}`}>
           <header class="topbar">
-            <div><p class="eyebrow">RESONOTE / {t(tab)}</p><h1>{t(tab)}</h1></div>
+            <h1>{t(tab)}</h1>
             <span class={`phase-badge phase-${recording.phase}`}><i />{phaseLabel}</span>
           </header>
 
@@ -799,7 +797,7 @@ export function App() {
 }
 
 function NavButton({ active, icon, label, onClick }: { active: boolean; icon: IconName; label: string; onClick: () => void }) {
-  return <button class={`nav-button ${active ? "active" : ""}`} onClick={onClick}><Icon name={icon} /><span>{label}</span></button>;
+  return <button class={`nav-button ${active ? "active" : ""}`} aria-current={active ? "page" : undefined} onClick={onClick}><Icon name={icon} /><span>{label}</span></button>;
 }
 
 interface ViewProps { t: ReturnType<typeof translator> }
@@ -811,23 +809,34 @@ function RecordView({ t, settings, recording, transcription, model, liveSegments
   const currentSource = recording.phase === "recording" ? recording.audioSource : settings.audio.source;
   const sourceSwitchingDisabled = busy || recording.phase === "starting" || recording.phase === "stopping";
   const languageSwitchingDisabled = busy || recording.phase === "starting" || recording.phase === "stopping";
-  return <div class="view-stack">
+  const waveform = Array.from({ length: 48 }, (_, index) => {
+    const microphone = currentSource === "system" ? 0 : (recording.microphoneWaveform?.[index] ?? 0);
+    const system = currentSource === "microphone" ? 0 : (recording.systemWaveform?.[index] ?? 0);
+    const peak = Math.max(microphone, system);
+    return isActive && Number.isFinite(peak) ? Math.max(0, Math.min(1, peak)) : 0;
+  });
+  return <div class="view-stack record-view">
     <section class={`record-card ${isActive ? "active" : ""}`}>
       <div class="record-summary"><span class="record-label">{isActive ? t("recording") : t("ready")}</span><strong class="timer">{formatDuration(recording.elapsedMs)}</strong><span class="session-meta">{recording.segmentCount} {t("segments").toLowerCase()}</span></div>
-      <label class="record-source transcript-control">
-        <span>{t("source")}</span>
-        <select disabled={sourceSwitchingDisabled} value={currentSource} onChange={(event) => changeSource(event.currentTarget.value as AudioSourceMode)}><option value="mixed">{t("mixed")}</option><option value="microphone">{t("microphone")}</option><option value="system">{t("system")}</option></select>
-      </label>
+      <div class="record-wave" aria-hidden="true">{waveform.map((peak, index) => <i key={index} style={{ height: `${2 + Math.sqrt(peak) * 66}px` }} />)}</div>
       <div class="record-signal" role="group" aria-label={t("liveSignal")}>
         <div class="record-signal-heading"><strong>{t("liveSignal")}</strong><span>{t("voiceActivity")}: <b>{Math.round(recording.vadProbability * 100)}%</b></span></div>
         <Level label={t("microphone")} value={recording.microphoneDb} muted={currentSource === "system"} />
         <Level label={t("system")} value={recording.systemDb} muted={currentSource === "microphone"} />
       </div>
-      <button class={`record-button ${isActive ? "stop" : ""}`} disabled={busy} onClick={isActive ? stop : start}><span class="record-button-icon" />{isActive ? t("stop") : t("start")}</button>
+
     </section>
 
-    <LiveTranscriptPanel t={t} segments={liveSegments} translations={liveTranslations} settings={settings} transcription={transcription} model={model} disabled={languageSwitchingDisabled} changeLanguages={changeLanguages} />
+    {recording.transcriptionError && <div class="error-banner" role="alert"><strong>{t("transcriptionFailed")}</strong><span>{recording.transcriptionError}</span></div>}
 
+    <LiveTranscriptPanel t={t} segments={liveSegments} translations={liveTranslations} settings={settings} transcription={transcription} model={model} disabled={languageSwitchingDisabled} changeLanguages={changeLanguages} />
+    <div class="record-toolbar">
+      <label class="record-source transcript-control">
+        <span>{t("source")}</span>
+        <select disabled={sourceSwitchingDisabled} value={currentSource} onChange={(event) => changeSource(event.currentTarget.value as AudioSourceMode)}><option value="mixed">{t("mixed")}</option><option value="microphone">{t("microphone")}</option><option value="system">{t("system")}</option></select>
+      </label>
+      <button class={`record-button ${isActive ? "stop" : ""}`} disabled={busy} onClick={isActive ? stop : start}><span class="record-button-icon" />{isActive ? t("stop") : t("start")}</button>
+    </div>
   </div>;
 }
 
@@ -899,10 +908,10 @@ function LiveTranscriptPanel({ t, segments, translations, settings, transcriptio
 
   return <section class="panel-card transcript-panel">
     <div class="section-heading"><div><span class="section-icon"><Icon name="text" /></span><div><h2>{t("liveTranscript")}</h2><p>{t("liveTranscriptHint")}</p></div></div><div class="transcript-heading-meta"><TranscriptionBadge t={t} status={transcription} model={model} /><div class="transcript-controls"><label class="transcript-control"><span>{t("recognitionLanguage")}</span><select disabled={disabled} value={settings.transcription.language} onChange={(event) => changeLanguages(event.currentTarget.value, settings.translation.enabled, settings.translation.targetLanguage)}><option value="auto">Auto</option><option value="zh-CN">{t("languageChineseShort")}</option><option value="Japanese">{t("languageJapaneseShort")}</option><option value="en-US">{t("languageEnglishShort")}</option></select></label><label class="transcript-control"><span>{t("translationLanguage")}</span><select disabled={disabled} value={settings.translation.enabled ? settings.translation.targetLanguage : "off"} onChange={(event) => updateTranslationLanguage(event.currentTarget.value)}><option value="off">{t("noTranslation")}</option><option value="Chinese">{t("languageChineseShort")}</option><option value="Japanese">{t("languageJapaneseShort")}</option><option value="English">{t("languageEnglishShort")}</option></select></label></div></div></div>
-    <div class="transcript-scroll" style={{ height: `${height}px` }} ref={scrollRef} onScroll={trackScroll} aria-live="polite" aria-relevant="additions text">
+    <div class="transcript-scroll" tabIndex={0} aria-label={t("liveTranscript")} style={{ height: `${height}px` }} ref={scrollRef} onScroll={trackScroll} aria-live="polite" aria-relevant="additions text">
       {segments.length === 0
         ? <p class="transcript-empty">{t("liveTranscriptEmpty")}</p>
-        : <ol class="transcript-list">{segments.filter((segment) => segment.status !== "complete" || hasSpokenContent(segment.text)).map((segment) => { const translation = translations.find((item) => item.segmentId === segment.id); return <li class={`transcript-row ${segment.status}`} key={segment.id}><time>{formatDuration(segment.startMs)}</time><div class="transcript-copy"><span class="transcript-source">{segmentText(t, segment)}</span>{translation && <span class={`transcript-translation ${translation.status}`}>{translationText(t, translation)}</span>}</div></li>; })}</ol>}
+        : <ol class="transcript-list">{segments.filter((segment) => segment.status !== "complete" || hasSpokenContent(segment.text)).map((segment) => { const translation = translations.find((item) => item.segmentId === segment.id); return <li class={`transcript-row ${segment.status} ${translation ? "bilingual" : ""}`} key={segment.id}><time>{formatDuration(segment.startMs)}</time><div class="transcript-copy"><span class="transcript-source">{segmentText(t, segment)}</span>{translation && <span class={`transcript-translation ${translation.status}`}>{translationText(t, translation)}</span>}</div></li>; })}</ol>}
     </div>
     <div class="transcript-resize" role="separator" aria-orientation="horizontal" aria-label={t("resizeTranscript")} aria-valuemin={TRANSCRIPT_MIN_HEIGHT} aria-valuemax={TRANSCRIPT_MAX_HEIGHT} aria-valuenow={height} tabIndex={0} onPointerDown={beginResize} onKeyDown={nudgeResize} />
   </section>;
@@ -947,13 +956,13 @@ export function SettingsView({ t, locale, settings, models, busy, modelTransitio
     </SettingsSection>
 
     <SettingsSection icon="archive" title={t("asr")} action={<ModelActionButton t={t} model={model} busy={modelTransitioning} install={installModel} cancel={cancelModel} />}>
-      <div class="model-picker">
+      <div class="form-grid">
+        <TextField label={t("transcriptionEndpoint")} type="url" value={settings.transcription.endpoint} onChange={(value) => update((next) => { next.transcription.endpoint = value; })} />
         <SelectField label={t("transcriptionModel")} value={settings.transcription.modelId} onChange={selectModel} options={models.map((item) => ({ value: item.id, label: item.displayName }))} />
       </div>
       <div class="form-grid">
         <SelectField label={t("recognitionLanguage")} value={settings.transcription.language} onChange={(value) => update((next) => { next.transcription.language = value; })} options={[{ value: "auto", label: t("automatic") }, { value: "zh-CN", label: t("chinese") }, { value: "en-US", label: t("english") }, { value: "Japanese", label: t("japanese") }]} />
         <NumberField label={t("threads")} value={settings.transcription.threads} min={1} max={16} onChange={(value) => update((next) => { next.transcription.threads = value; })} />
-        <NumberField label={t("idleUnload")} value={settings.transcription.unloadAfterIdleMinutes} min={0} max={1440} onChange={(value) => update((next) => { next.transcription.unloadAfterIdleMinutes = value; })} />
         <RangeField label={t("vadThreshold")} value={settings.transcription.vad.activationThreshold} min={0.1} max={0.95} step={0.05} suffix="" onChange={(value) => update((next) => { next.transcription.vad.activationThreshold = value; })} />
       </div>
     </SettingsSection>
@@ -962,7 +971,7 @@ export function SettingsView({ t, locale, settings, models, busy, modelTransitio
 
     <MeetingNotesProviderSection action={providerAction("meetingNotes")} blocked={providerKeys.blocked.meetingNotes} fetch={providerFetch} fetchBlocked={fetchBlocked(providerKeys.blocked.meetingNotes)} keys={providerKeys} settings={settings} status={providerStatus("meetingNotes")} t={t} update={update} />
 
-    <GlobalContextSection busy={busy} content={globalContext} locale={locale} notice={globalNotice} revision={globalRevision} save={saveGlobalContext} t={t} onChange={updateGlobalContext} />
+    <GlobalContextSection busy={busy} content={globalContext} notice={globalNotice} revision={globalRevision} save={saveGlobalContext} t={t} onChange={updateGlobalContext} />
 
     <SettingsSection icon="gear" title={t("desktop")}><Toggle label={t("hideOnClose")} checked={settings.desktop.hideWindowOnClose} onChange={(checked) => update((next) => { next.desktop.hideWindowOnClose = checked; })} /><Toggle label={t("launchAtLogin")} checked={settings.desktop.launchAtLogin} onChange={(checked) => update((next) => { next.desktop.launchAtLogin = checked; })} /><Toggle label={t("recordOnLaunch")} checked={settings.desktop.startRecordingOnLaunch} onChange={(checked) => update((next) => { next.desktop.startRecordingOnLaunch = checked; })} /></SettingsSection>
 

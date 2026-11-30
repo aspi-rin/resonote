@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { format, type TranslationKey, type translator } from "./i18n";
 import { Icon, isTauri, NumberField, SelectField, SettingsSection, TextField, formatClock, formatDuration } from "./ui";
 import {
+  EMPTY_GLOBAL_CONTEXT,
   EMPTY_MEETING_CONTEXT,
   type ActionItem,
   type AnalysisResult,
@@ -17,12 +18,10 @@ import {
   type GlossaryEntry,
   type HistoryEntry,
   type MeetingContextContent,
-  type MeetingNotesErrorCode,
   type MeetingNotesErrorPayload,
   type MeetingNotesStatusEvent,
   type MeetingSummary,
   type OutputLanguage,
-  type ParticipantContext,
   type ProviderKind,
   type ProviderSettingsView,
   type RunError,
@@ -265,11 +264,8 @@ export function moveAt<T>(values: T[], index: number, offset: number) {
   next[target] = values[index];
   return next;
 }
-export function splitCommaList(text: string) { return text.split(/[,，]/).map((value) => value.trim()).filter((value) => value.length > 0); }
-
 export const EMPTY_ENTITY: ContextEntity = { aliases: [], canonicalName: "", commonAsrErrors: [], description: "", id: "" };
 export const EMPTY_GLOSSARY_ENTRY: GlossaryEntry = { aliases: [], commonAsrErrors: [], id: "", meaning: "", term: "" };
-export const EMPTY_PARTICIPANT: ParticipantContext = { ...EMPTY_ENTITY, role: "", speakerLabel: null };
 
 /** Turns the field value into the update the backend should receive, by diffing
  *  it against the last key the backend confirmed. A visible key belongs to the
@@ -410,138 +406,17 @@ export function MeetingNotesProviderSection({ action, blocked, fetch, fetchBlock
   </SettingsSection>;
 }
 
-export function GlobalContextSection({ busy, content, locale, notice, onChange, revision, save, t }: { busy: boolean; content: GlobalContextContent; locale: OutputLanguage; notice: string | null; onChange: (content: GlobalContextContent) => void; revision: number; save: () => void; t: Translate }) {
-  const characters = contextCharacterCount(content);
+export function GlobalContextSection({ busy, content, notice, onChange, revision, save, t }: { busy: boolean; content: GlobalContextContent; notice: string | null; onChange: (content: GlobalContextContent) => void; revision: number; save: () => void; t: Translate }) {
+  const characters = contextCharacterCount(simplifyGlobalContext(content, t));
   return <SettingsSection icon="book" title={t("globalContext")} action={<span class="context-count">{format(t("contextCharacters"), { characters, limit: CONTEXT_CHARACTER_LIMIT })}</span>}>
     <p class="section-note">{t("globalContextHint")}</p>
     {notice && <p class="inline-warning" role="alert">{notice}</p>}
     <ContextEditor kind="global" t={t} value={content} onChange={onChange} />
     <div class="context-actions">
       <span class="context-revision">r{revision}</span>
-      <ExtractContextPanel busy={busy} kind="global" locale={locale} t={t} value={content} onChange={onChange} />
       <button class="secondary-button accent" disabled={busy || characters > CONTEXT_CHARACTER_LIMIT} type="button" onClick={save}>{t("saveGlobalContext")}</button>
     </div>
   </SettingsSection>;
-}
-
-/** Additive by construction: a scalar the user already filled is never
- *  overwritten, a list only gains names it does not carry yet, and the free text
- *  grows by one block. Nothing here saves — the editor keeps the draft. */
-export function mergeContextDraft<T extends GlobalContextContent | MeetingContextContent>(current: T, draft: T): T {
-  return mergeRecord(current as unknown as ContextRecord, draft as unknown as ContextRecord) as unknown as T;
-}
-
-type ContextRecord = Record<string, unknown>;
-
-function mergeRecord(current: ContextRecord, draft: ContextRecord): ContextRecord {
-  const merged: ContextRecord = { ...current };
-  for (const [key, value] of Object.entries(draft)) merged[key] = key === "freeText" ? appendBlock(String(current[key] ?? ""), String(value ?? "")) : mergeField(current[key], value);
-  return merged;
-}
-
-function mergeField(current: unknown, draft: unknown): unknown {
-  if (Array.isArray(current) && Array.isArray(draft)) return mergeList(current, draft);
-  if (typeof current === "string") return current.trim() === "" ? draft : current;
-  if (isContextRecord(current) && isContextRecord(draft)) return mergeRecord(current, draft);
-  return current ?? draft;
-}
-
-function mergeList(current: unknown[], draft: unknown[]) {
-  const seen = new Set(current.map(entryName));
-  return [...current, ...draft.filter((entry) => { const name = entryName(entry); if (seen.has(name)) return false; seen.add(name); return true; })];
-}
-
-function entryName(entry: unknown) {
-  if (typeof entry === "string") return entry.trim().toLowerCase();
-  const record = isContextRecord(entry) ? entry : {};
-  return String(record.canonicalName ?? record.term ?? "").trim().toLowerCase();
-}
-
-function appendBlock(current: string, draft: string) {
-  const addition = draft.trim();
-  if (addition === "") return current;
-  return current.trim() === "" ? addition : `${current}\n\n${addition}`;
-}
-
-function isContextRecord(value: unknown): value is ContextRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export type ExtractContextPanelProps = ContextEditorProps & { busy: boolean; locale: OutputLanguage; openSettings?: () => void };
-
-interface PickedFile { characters: number; name: string; text: string }
-
-const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
-
-export function joinDraftSources(text: string, files: PickedFile[]) {
-  return files.reduce((joined, file) => `${joined}\n\n--- ${file.name} ---\n\n${file.text}`, text).trim();
-}
-
-/** Carries the editor props it feeds, so both context layers get the panel by
- *  handing it the value and setter they already own. */
-export function ExtractContextPanel(props: ExtractContextPanelProps) {
-  const { busy, locale, openSettings, t } = props;
-  const [applied, setApplied] = useState(false);
-  const [error, setError] = useState<{ code: MeetingNotesErrorCode | null; message: string } | null>(null);
-  const [extracting, setExtracting] = useState(false);
-  const [files, setFiles] = useState<PickedFile[]>([]);
-  const [fileError, setFileError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
-  const [text, setText] = useState("");
-  const payload = joinDraftSources(text, files);
-
-  const pick = (input: HTMLInputElement) => {
-    setFileError(null);
-    for (const file of Array.from(input.files ?? [])) {
-      if (file.size > MAX_TEXT_FILE_BYTES) { setFileError(format(t("fileTooLarge"), { name: file.name })); continue; }
-      const reader = new FileReader();
-      reader.onload = () => { const content = String(reader.result ?? ""); setFiles((current) => [...current, { characters: [...content].length, name: file.name, text: content }]); };
-      reader.readAsText(file, "utf-8");
-    }
-    input.value = "";
-  };
-
-  // The draft is merged into the editor, never saved: the user reviews it first.
-  const extract = async () => {
-    if (!isTauri || payload === "") return;
-    setError(null);
-    setExtracting(true);
-    try {
-      const request = { outputLanguage: locale, text: payload };
-      if (props.kind === "global") props.onChange(mergeContextDraft(props.value, await invoke<GlobalContextContent>("extract_global_context_draft", { request })));
-      else props.onChange(mergeContextDraft(props.value, await invoke<MeetingContextContent>("extract_meeting_context_draft", { request })));
-      setApplied(true);
-      setFiles([]);
-      setOpen(false);
-      setText("");
-    } catch (reason) {
-      setError({ code: parseMeetingNotesError(reason)?.code ?? null, message: describeError(t, reason) });
-    } finally {
-      setExtracting(false);
-    }
-  };
-
-  return <>
-    {applied && <span class="context-notice">{t("contextDraftApplied")}</span>}
-    <button aria-expanded={open} class="secondary-button" disabled={busy} type="button" onClick={() => { setApplied(false); setOpen(!open); }}>{t("extractFromText")}</button>
-    {open && <div class="confirm-panel extract-panel">
-      <label class="field context-textarea"><span>{t("extractContextTitle")}</span><textarea placeholder={t("pasteTextPlaceholder")} rows={4} value={text} onInput={(event) => setText(event.currentTarget.value)} /></label>
-      <label class="field extract-file-field"><span>{t("chooseTextFiles")}</span><input accept=".txt,.md,.markdown,text/plain" multiple type="file" onChange={(event) => pick(event.currentTarget)} /></label>
-      {files.length > 0 && <ul class="extract-files">{files.map((file, index) => <li class="extract-file" key={`${file.name}-${index}`}>
-        <span>{file.name}</span>
-        <span class="context-count">{format(t("contextFileCharacters"), { characters: file.characters })}</span>
-        <button class="row-button remove" title={t("listRemove")} type="button" onClick={() => setFiles(removeAt(files, index))}>×</button>
-      </li>)}</ul>}
-      {fileError && <p class="inline-warning" role="alert">{fileError}</p>}
-      {extracting && <p class="extract-status">{t("extracting")}</p>}
-      {error && <p class="run-error" role="alert">{error.message}</p>}
-      <div class="confirm-actions">
-        {error?.code === "MEETING_NOTES_NOT_CONFIGURED" && openSettings && <button class="secondary-button" type="button" onClick={openSettings}>{t("openMeetingNotesSettings")}</button>}
-        <button class="secondary-button" type="button" onClick={() => setOpen(false)}>{t("cancel")}</button>
-        <button class="secondary-button accent" disabled={busy || extracting || payload === ""} type="button" onClick={() => void extract()}>{t("extractContextRun")}</button>
-      </div>
-    </div>}
-  </>;
 }
 
 export type ContextEditorProps =
@@ -554,56 +429,90 @@ export function ContextEditor(props: ContextEditorProps) {
     : <MeetingContextFields t={props.t} value={props.value} onChange={props.onChange} />}</div>;
 }
 
-function GlobalContextFields({ onChange, t, value }: { onChange: (value: GlobalContextContent) => void; t: Translate; value: GlobalContextContent }) {
+/** Legacy structured fields stay visible and editable through the free text.
+ * Conversion only reaches storage through an explicit save or generation. */
+export function simplifyMeetingContext(content: MeetingContextContent, t: Translate): MeetingContextContent {
+  const legacy = readonlyContextRows(t, "meeting", { ...content, freeText: "" });
+  return { ...structuredClone(EMPTY_MEETING_CONTEXT), freeText: combineLegacyText(content.freeText, legacy) };
+}
+
+export function simplifyGlobalContext(content: GlobalContextContent, t: Translate): GlobalContextContent {
+  const legacy = readonlyContextRows(t, "global", {
+    ...content, identity: EMPTY_GLOBAL_CONTEXT.identity, recurringPeople: [], glossary: [], freeText: "",
+  });
+  return {
+    ...structuredClone(EMPTY_GLOBAL_CONTEXT),
+    identity: { ...content.identity, aliases: aliasValues(content.identity), commonAsrErrors: [] },
+    recurringPeople: content.recurringPeople.map((entry) => ({ ...entry, aliases: aliasValues(entry), commonAsrErrors: [] })),
+    glossary: content.glossary.map((entry) => ({ ...entry, aliases: aliasValues(entry), commonAsrErrors: [] })),
+    freeText: combineLegacyText(content.freeText, legacy),
+  };
+}
+
+function combineLegacyText(text: string, rows: { label: string; value: string }[]) {
+  const legacy = rows.map((row) => `${row.label}: ${row.value}`).join("\n\n");
+  return legacy ? [text, legacy].filter((block) => block.trim()).join("\n\n") : text;
+}
+
+function aliasValues(entry: { aliases: string[]; commonAsrErrors: string[] }) {
+  const seen = new Set<string>();
+  return [...entry.aliases, ...entry.commonAsrErrors].map((value) => value.trim()).filter((value) => {
+    const key = value.toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function GlobalContextFields({ onChange, t, value: stored }: { onChange: (value: GlobalContextContent) => void; t: Translate; value: GlobalContextContent }) {
+  const value = simplifyGlobalContext(stored, t);
   const patch = (mutate: Partial<GlobalContextContent>) => onChange({ ...value, ...mutate });
   return <>
     <div class="context-field">
       <div class="context-field-head"><span>{t("contextIdentity")}</span></div>
-      <p class="context-hint">{t("contextListHint")}</p>
       <div class="form-grid">
         <TextField label={t("contextCanonicalName")} placeholder={t("contextNamePlaceholder")} value={value.identity.canonicalName} onChange={(canonicalName) => patch({ identity: { ...value.identity, canonicalName } })} />
-        <CommaListInput label={t("contextAliases")} placeholder={t("contextAliasesPlaceholder")} values={value.identity.aliases} onChange={(aliases) => patch({ identity: { ...value.identity, aliases } })} />
-        <CommaListInput label={t("contextAsrErrors")} placeholder={t("contextAsrErrorsPlaceholder")} values={value.identity.commonAsrErrors} onChange={(commonAsrErrors) => patch({ identity: { ...value.identity, commonAsrErrors } })} />
-        <TextField label={t("contextTimezone")} placeholder={t("contextTimezonePlaceholder")} value={value.timezone} onChange={(timezone) => patch({ timezone })} />
-        <CommaListInput className="field-wide" label={t("contextPreferredLanguages")} placeholder={t("contextLanguagesPlaceholder")} values={value.preferredLanguages} onChange={(preferredLanguages) => patch({ preferredLanguages })} />
+        <TagInput label={t("contextAliases")} t={t} values={value.identity.aliases} onChange={(aliases) => patch({ identity: { ...value.identity, aliases } })} />
       </div>
     </div>
-    <ListField label={t("contextRoles")} placeholder={t("contextRolesPlaceholder")} t={t} values={value.rolesAndAffiliations} onChange={(rolesAndAffiliations) => patch({ rolesAndAffiliations })} />
-    <ContextTextArea label={t("contextKnowledge")} placeholder={t("contextKnowledgePlaceholder")} value={value.knowledgeBackground} onChange={(knowledgeBackground) => patch({ knowledgeBackground })} />
     <EntityListField label={t("contextRecurringPeople")} t={t} values={value.recurringPeople} onChange={(recurringPeople) => patch({ recurringPeople })} />
-    <EntityListField label={t("contextRecurringOrganizations")} t={t} values={value.recurringOrganizations} onChange={(recurringOrganizations) => patch({ recurringOrganizations })} />
-    <EntityListField label={t("contextRecurringProducts")} t={t} values={value.recurringProductsAndProjects} onChange={(recurringProductsAndProjects) => patch({ recurringProductsAndProjects })} />
     <GlossaryListField label={t("contextGlossary")} t={t} values={value.glossary} onChange={(glossary) => patch({ glossary })} />
     <ContextTextArea label={t("contextFreeText")} placeholder={t("contextFreeTextPlaceholder")} value={value.freeText} onChange={(freeText) => patch({ freeText })} />
   </>;
 }
 
 function MeetingContextFields({ onChange, t, value }: { onChange: (value: MeetingContextContent) => void; t: Translate; value: MeetingContextContent }) {
-  const patch = (mutate: Partial<MeetingContextContent>) => onChange({ ...value, ...mutate });
-  return <>
-    <div class="form-grid">
-      <TextField label={t("contextTitle")} placeholder={t("contextTitlePlaceholder")} value={value.title} onChange={(title) => patch({ title })} />
-      <TextField label={t("contextDate")} placeholder={t("contextDatePlaceholder")} value={value.date} onChange={(date) => patch({ date })} />
-      <TextField className="field-wide" label={t("contextPurpose")} placeholder={t("contextPurposePlaceholder")} value={value.purpose} onChange={(purpose) => patch({ purpose })} />
-    </div>
-    <ListField label={t("contextAgenda")} placeholder={t("contextAgendaPlaceholder")} t={t} values={value.agenda} onChange={(agenda) => patch({ agenda })} />
-    <ParticipantListField label={t("contextParticipants")} t={t} values={value.participants} onChange={(participants) => patch({ participants })} />
-    <ContextTextArea label={t("contextBackground")} placeholder={t("contextBackgroundPlaceholder")} value={value.background} onChange={(background) => patch({ background })} />
-    <ListField label={t("contextPriorFacts")} placeholder={t("contextPriorFactsPlaceholder")} t={t} values={value.priorFactsAndDecisions} onChange={(priorFactsAndDecisions) => patch({ priorFactsAndDecisions })} />
-    <GlossaryListField label={t("contextGlossary")} t={t} values={value.glossary} onChange={(glossary) => patch({ glossary })} />
-    <ListField label={t("contextKeyNumbers")} placeholder={t("contextKeyNumbersPlaceholder")} t={t} values={value.keyNumbers} onChange={(keyNumbers) => patch({ keyNumbers })} />
-    <ListField label={t("contextConstraints")} placeholder={t("contextConstraintsPlaceholder")} t={t} values={value.constraints} onChange={(constraints) => patch({ constraints })} />
-    <ListField label={t("contextQuestions")} placeholder={t("contextQuestionsPlaceholder")} t={t} values={value.questionsToDiscuss} onChange={(questionsToDiscuss) => patch({ questionsToDiscuss })} />
-    <ListField label={t("contextSourceNotes")} placeholder={t("contextSourceNotesPlaceholder")} t={t} values={value.sourceNotes} onChange={(sourceNotes) => patch({ sourceNotes })} />
-    <ContextTextArea label={t("contextFreeText")} placeholder={t("contextFreeTextPlaceholder")} value={value.freeText} onChange={(freeText) => patch({ freeText })} />
-  </>;
+  return <ContextTextArea label={t("meetingContext")} placeholder={t("meetingContextPlaceholder")} value={simplifyMeetingContext(value, t).freeText} onChange={(freeText) => onChange({ ...structuredClone(EMPTY_MEETING_CONTEXT), freeText })} />;
 }
 
-export function CommaListInput({ className = "", label, onChange, placeholder = "", values }: { className?: string; label: string; onChange: (values: string[]) => void; placeholder?: string; values: string[] }) {
-  const joined = values.join(", ");
-  const [text, setText] = useState(joined);
-  useEffect(() => { setText((current) => (splitCommaList(current).join(", ") === joined ? current : joined)); }, [joined]);
-  return <TextField className={className} label={label} placeholder={placeholder} value={text} onChange={(next) => { setText(next); onChange(splitCommaList(next)); }} />;
+export function TagInput({ label, onChange, t, values }: { label: string; onChange: (values: string[]) => void; t: Translate; values: string[] }) {
+  const id = useId();
+  const [text, setText] = useState("");
+  const composing = useRef(false);
+  const commit = () => {
+    const tag = text.trim();
+    if (tag && !values.some((value) => value.toLowerCase() === tag.toLowerCase())) onChange([...values, tag]);
+    setText("");
+  };
+  return <div class="field tag-field">
+    <label for={id}>{label}</label>
+    <div class="tag-input">
+      {values.map((value, index) => <span class="context-tag" key={value}>
+        <span>{value}</span>
+        <button aria-label={`${t("listRemove")}: ${value}`} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => onChange(removeAt(values, index))}>×</button>
+      </span>)}
+      <input aria-describedby={`${id}-hint`} autoComplete="off" id={id} placeholder={t("contextAliasesPlaceholder")} value={text}
+        onInput={(event) => setText(event.currentTarget.value)}
+        onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
+        onBlur={() => { if (!composing.current) commit(); }}
+        onKeyDown={(event) => {
+          if (composing.current || event.isComposing || event.keyCode === 229) return;
+          if (event.key === "Enter") { event.preventDefault(); commit(); }
+          if (event.key === "Backspace" && text === "" && values.length) { event.preventDefault(); onChange(values.slice(0, -1)); }
+        }} />
+    </div>
+    <span class="context-hint" id={`${id}-hint`}>{t("contextListHint")}</span>
+  </div>;
 }
 
 export function ContextTextArea({ label, onChange, placeholder = "", value }: { label: string; onChange: (value: string) => void; placeholder?: string; value: string }) {
@@ -622,22 +531,9 @@ function ListHead({ add, label, t }: { add: () => void; label: string; t: Transl
   return <div class="context-field-head"><span>{label}</span><button class="chip-button" type="button" onClick={add}>+ {t("listAdd")}</button></div>;
 }
 
-export function ListField({ label, onChange, placeholder = "", t, values }: { label: string; onChange: (values: string[]) => void; placeholder?: string; t: Translate; values: string[] }) {
-  return <div class="context-field">
-    <ListHead add={() => onChange([...values, ""])} label={label} t={t} />
-    {values.length === 0
-      ? <p class="context-empty">{t("contextEmptyList")}</p>
-      : <ul class="context-list">{values.map((value, index) => <li class="context-row" key={index}>
-        <input placeholder={placeholder} value={value} onInput={(event) => onChange(replaceAt(values, index, event.currentTarget.value))} />
-        <RowActions index={index} t={t} values={values} onChange={onChange} />
-      </li>)}</ul>}
-  </div>;
-}
-
 export function EntityListField({ label, onChange, t, values }: { label: string; onChange: (values: ContextEntity[]) => void; t: Translate; values: ContextEntity[] }) {
   return <div class="context-field">
     <ListHead add={() => onChange([...values, { ...EMPTY_ENTITY }])} label={label} t={t} />
-    <p class="context-hint">{t("contextListHint")}</p>
     {values.length === 0
       ? <p class="context-empty">{t("contextEmptyList")}</p>
       : <ul class="context-list">{values.map((entry, index) => {
@@ -645,9 +541,8 @@ export function EntityListField({ label, onChange, t, values }: { label: string;
         return <li class="context-entry" key={entry.id || index}>
           <div class="form-grid">
             <TextField label={t("contextCanonicalName")} placeholder={t("contextNamePlaceholder")} value={entry.canonicalName} onChange={(canonicalName) => patch({ canonicalName })} />
-            <CommaListInput label={t("contextAliases")} placeholder={t("contextAliasesPlaceholder")} values={entry.aliases} onChange={(aliases) => patch({ aliases })} />
-            <CommaListInput label={t("contextAsrErrors")} placeholder={t("contextAsrErrorsPlaceholder")} values={entry.commonAsrErrors} onChange={(commonAsrErrors) => patch({ commonAsrErrors })} />
-            <TextField label={t("contextDescription")} placeholder={t("contextDescriptionPlaceholder")} value={entry.description} onChange={(description) => patch({ description })} />
+            <TagInput label={t("contextAliases")} t={t} values={entry.aliases} onChange={(aliases) => patch({ aliases })} />
+            <TextField className="field-wide" label={t("contextDescription")} placeholder={t("contextDescriptionPlaceholder")} value={entry.description} onChange={(description) => patch({ description })} />
           </div>
           <RowActions index={index} t={t} values={values} onChange={onChange} />
         </li>;
@@ -658,7 +553,6 @@ export function EntityListField({ label, onChange, t, values }: { label: string;
 export function GlossaryListField({ label, onChange, t, values }: { label: string; onChange: (values: GlossaryEntry[]) => void; t: Translate; values: GlossaryEntry[] }) {
   return <div class="context-field">
     <ListHead add={() => onChange([...values, { ...EMPTY_GLOSSARY_ENTRY }])} label={label} t={t} />
-    <p class="context-hint">{t("contextListHint")}</p>
     {values.length === 0
       ? <p class="context-empty">{t("contextEmptyList")}</p>
       : <ul class="context-list">{values.map((entry, index) => {
@@ -666,32 +560,8 @@ export function GlossaryListField({ label, onChange, t, values }: { label: strin
         return <li class="context-entry" key={entry.id || index}>
           <div class="form-grid">
             <TextField label={t("contextTerm")} placeholder={t("contextTermPlaceholder")} value={entry.term} onChange={(term) => patch({ term })} />
-            <CommaListInput label={t("contextAliases")} placeholder={t("contextAliasesPlaceholder")} values={entry.aliases} onChange={(aliases) => patch({ aliases })} />
-            <CommaListInput label={t("contextAsrErrors")} placeholder={t("contextAsrErrorsPlaceholder")} values={entry.commonAsrErrors} onChange={(commonAsrErrors) => patch({ commonAsrErrors })} />
-            <TextField label={t("contextMeaning")} placeholder={t("contextMeaningPlaceholder")} value={entry.meaning} onChange={(meaning) => patch({ meaning })} />
-          </div>
-          <RowActions index={index} t={t} values={values} onChange={onChange} />
-        </li>;
-      })}</ul>}
-  </div>;
-}
-
-export function ParticipantListField({ label, onChange, t, values }: { label: string; onChange: (values: ParticipantContext[]) => void; t: Translate; values: ParticipantContext[] }) {
-  return <div class="context-field">
-    <ListHead add={() => onChange([...values, { ...EMPTY_PARTICIPANT }])} label={label} t={t} />
-    <p class="context-hint">{t("contextListHint")}</p>
-    {values.length === 0
-      ? <p class="context-empty">{t("contextEmptyList")}</p>
-      : <ul class="context-list">{values.map((entry, index) => {
-        const patch = (mutate: Partial<ParticipantContext>) => onChange(replaceAt(values, index, { ...entry, ...mutate }));
-        return <li class="context-entry" key={entry.id || index}>
-          <div class="form-grid">
-            <TextField label={t("contextCanonicalName")} placeholder={t("contextNamePlaceholder")} value={entry.canonicalName} onChange={(canonicalName) => patch({ canonicalName })} />
-            <TextField label={t("contextRole")} placeholder={t("contextRolePlaceholder")} value={entry.role} onChange={(role) => patch({ role })} />
-            <CommaListInput label={t("contextAliases")} placeholder={t("contextAliasesPlaceholder")} values={entry.aliases} onChange={(aliases) => patch({ aliases })} />
-            <CommaListInput label={t("contextAsrErrors")} placeholder={t("contextAsrErrorsPlaceholder")} values={entry.commonAsrErrors} onChange={(commonAsrErrors) => patch({ commonAsrErrors })} />
-            <TextField label={t("contextSpeakerLabel")} placeholder={t("contextSpeakerLabelPlaceholder")} value={entry.speakerLabel ?? ""} onChange={(speakerLabel) => patch({ speakerLabel: speakerLabel === "" ? null : speakerLabel })} />
-            <TextField label={t("contextDescription")} placeholder={t("contextDescriptionPlaceholder")} value={entry.description} onChange={(description) => patch({ description })} />
+            <TagInput label={t("contextAliases")} t={t} values={entry.aliases} onChange={(aliases) => patch({ aliases })} />
+            <TextField className="field-wide" label={t("contextMeaning")} placeholder={t("contextMeaningPlaceholder")} value={entry.meaning} onChange={(meaning) => patch({ meaning })} />
           </div>
           <RowActions index={index} t={t} values={values} onChange={onChange} />
         </li>;
@@ -747,7 +617,9 @@ export function readonlyContextRows(t: Translate, kind: "global" | "meeting", co
 }
 
 export function ContextReadonly({ content, kind, t }: { content: GlobalContextContent | MeetingContextContent; kind: "global" | "meeting"; t: Translate }) {
-  const rows = readonlyContextRows(t, kind, content);
+  const rows = kind === "global"
+    ? readonlyContextRows(t, "global", simplifyGlobalContext(content as GlobalContextContent, t))
+    : [{ label: t("meetingContext"), value: simplifyMeetingContext(content as MeetingContextContent, t).freeText }].filter((row) => row.value.trim());
   if (rows.length === 0) return <p class="context-empty">{t("contextEmptyReadonly")}</p>;
   return <dl class="context-readonly">{rows.map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl>;
 }
@@ -859,9 +731,9 @@ export function MeetingNotesDetail({ analysis, busy, cancel, entry, error, gener
   const revision = analysis?.meetingContext.revision ?? 0;
   const updatedAt = analysis?.meetingContext.updatedAt ?? "";
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setDraft(analysis?.meetingContext.content ?? EMPTY_MEETING_CONTEXT);
-    // Re-seeding on a revision change keeps a save made elsewhere from being overwritten.
+    // Apply the loaded revision before paint, so a delayed effect cannot erase the next keystroke.
   }, [entry.sessionId, revision, updatedAt]);
 
   useEffect(() => {
@@ -892,7 +764,7 @@ export function MeetingNotesDetail({ analysis, busy, cancel, entry, error, gener
   const selectSource = (segmentId: number) => { setTab("cleaned"); setHighlight(segmentId); };
   const start = (mode: GenerateMode) => {
     if (needsPartialConfirmation(entry)) setConfirming(mode);
-    else generate(draft, { acceptPartial: false, mode });
+    else generate(simplifyMeetingContext(draft, t), { acceptPartial: false, mode });
   };
   const regenerate = () => { if (window.confirm(t("regenerateConfirm"))) start("regenerate"); };
 
@@ -907,7 +779,7 @@ export function MeetingNotesDetail({ analysis, busy, cancel, entry, error, gener
       <p>{format(t("partialConfirmBody"), { complete: counts.complete, failed: counts.failed })}</p>
       <div class="confirm-actions">
         <button class="secondary-button" type="button" onClick={() => setConfirming(null)}>{t("cancel")}</button>
-        <button class="secondary-button accent" disabled={busy} type="button" onClick={() => { setConfirming(null); generate(draft, { acceptPartial: true, mode: confirming }); }}>{t("partialConfirmAccept")}</button>
+        <button class="secondary-button accent" disabled={busy} type="button" onClick={() => { setConfirming(null); generate(simplifyMeetingContext(draft, t), { acceptPartial: true, mode: confirming }); }}>{t("partialConfirmAccept")}</button>
       </div>
     </div>}
     <div class="detail-tabs" role="tablist">
@@ -922,13 +794,12 @@ export function MeetingNotesDetail({ analysis, busy, cancel, entry, error, gener
         : <p class="context-empty">{t("noSummary")}</p>)}
       {activeTab === "context" && <div class="context-panel">
         <div class="context-block">
-          <div class="detail-block-head"><h3>{t("meetingContext")}</h3><span class="context-count">{format(t("contextCharacters"), { characters: contextCharacterCount(draft), limit: CONTEXT_CHARACTER_LIMIT })}</span></div>
+          <div class="detail-block-head"><h3>{t("meetingContext")}</h3><span class="context-count">{format(t("contextCharacters"), { characters: contextCharacterCount(simplifyMeetingContext(draft, t)), limit: CONTEXT_CHARACTER_LIMIT })}</span></div>
           <p class="context-hint">{t("meetingContextHint")}</p>
           <ContextEditor kind="meeting" t={t} value={draft} onChange={setDraft} />
           <div class="context-actions">
             <span class="context-revision">r{revision}</span>
-            <ExtractContextPanel busy={busy} kind="meeting" locale={locale} openSettings={openSettings} t={t} value={draft} onChange={setDraft} />
-            <button class="secondary-button accent" disabled={busy} type="button" onClick={() => saveContext(draft)}>{t("saveMeetingContext")}</button>
+            <button class="secondary-button accent" disabled={busy || contextCharacterCount(simplifyMeetingContext(draft, t)) > CONTEXT_CHARACTER_LIMIT} type="button" onClick={() => saveContext(simplifyMeetingContext(draft, t))}>{t("saveMeetingContext")}</button>
           </div>
         </div>
         <div class="context-block">

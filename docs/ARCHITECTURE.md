@@ -17,14 +17,14 @@ Resonote is designed to be a lightweight, local-first voice recorder and transcr
 ```mermaid
 flowchart LR
   MIC["Mic\nCPAL"] --> NORM["Downmix +\nResample"]
-  SYS["System Audio\nWASAPI / ScreenCaptureKit"] --> NORM
+  SYS["System Audio\nScreenCaptureKit"] --> NORM
   MIC -. "Waveform Up" .-> UI["Tauri IPC\nPreact UI"]
   SYS -. "Waveform Down" .-> UI
   NORM --> MIX["Gain + Mix + Limiter\n16 kHz Mono f32"]
   MIX --> ARCHIVE["FLAC / WAV\nStreaming & Checkpoint"]
   MIX --> VAD["Silero VAD\nVoice Detection"]
   VAD --> QUEUE["Transcription Queue\ntranscript.json"]
-  QUEUE --> ASR["Local Qwen3-ASR\nsherpa-onnx"]
+  QUEUE --> ASR["Loopback oMLX\n/audio/transcriptions"]
   ASR --> QUEUE
   QUEUE --> TRANSLATE["Translation Queue\ntranslation.json"]
   TRANSLATE --> LLM["OpenAI-compatible LLM\n/chat/completions"]
@@ -72,22 +72,23 @@ Context is layered and lives in two different documents.
 
 - **Audio Callbacks**: Copy samples quickly to lock-free channels; no disk/model work in the callback thread.
 - **Recording Loop (`resonote-recording`)**: Aligns inputs, runs DSP, writes audio, and performs VAD.
-- **Transcription Service (`resonote-transcription`)**: Scans the persistent queue, processes segments sequentially, and manages ASR model lifetime.
+- **Transcription Service (`resonote-transcription`)**: Scans the persistent queue and posts speech segments sequentially to the configured loopback oMLX endpoint.
 - **Translation Service (`resonote-translation`)**: Translates completed ASR segments on a separate worker with a 60-second request timeout and persistent retries.
 - **Meeting Notes Worker (`resonote-meeting-notes`)**: Runs one queued analysis at a time and checkpoints after every unit. Each unit is attempted at most three times with a fixed backoff supplied by an injectable sleeper, stopping is cooperative, and shutdown waits at most two seconds so quitting never hangs on a slow provider.
-- **ASR Inference**: Runs synchronously on a worker thread. The ASR engine is released (via RAII) after a configurable idle timeout.
+- **ASR Requests**: Run synchronously on the transcription worker. oMLX owns inference and model lifetime; request failures remain inside the durable retry queue.
 - **UI WebView**: Manages UI state and settings. Closing the window hides the app to the system tray, while background services keep running.
 
 ## Code Modules
 
-- `capture.rs`: System-default audio capture (CPAL, WASAPI loopback, ScreenCaptureKit).
+- `capture.rs`: System-default audio capture (CPAL microphone, ScreenCaptureKit).
 - `audio/dsp.rs`: Downmixing, gain control, mixing, RMS, and waveform summary.
 - `audio/resample.rs`: Stateful resampling using `rubato`.
 - `audio/flac.rs` & `audio/wav.rs`: Streamed, recoverable audio writers.
 - `storage.rs`: Session directory structure, atomic JSON writes, and startup recovery.
-- `vad.rs`: `sherpa-onnx` Silero VAD implementation.
-- `models.rs` & `asr.rs`: Model catalog, validation, download resume, and `sherpa-onnx` Qwen3-ASR recognition.
-- `transcription.rs`: Resumable queue management, ASR loading/unloading.
+- `vad.rs`: `sherpa-onnx` Silero VAD implementation plus a bounded 10.24-second quiet-input fallback. Each window keeps normal Silero segments when they cover the audible frames; low-level windows with insufficient Silero coverage are queued whole so distant or synthetic speech is not silently dropped.
+- `models.rs`: Pinned Silero VAD asset download, resume, and checksum validation.
+- `asr.rs`: Loopback-only oMLX URL validation, multipart WAV transport, bounded response parsing, and sanitized errors.
+- `transcription.rs`: Resumable queue management and sequential oMLX requests.
 - `openai_compatible.rs`: Shared Chat Completions transport — URL normalization, auth rules, redirect and response-size policy, and error sanitization.
 - `translation.rs`: Translation queue, atomic persistence, and crash recovery on top of the shared transport.
 - `session_catalog.rs`: Registry of recording roots and the session-id resolver with path-safety validation.
@@ -142,17 +143,16 @@ Workers check the tombstone under the lifecycle lock immediately before committi
 ## Resource Policy
 
 - **Zero-Dependency UI**: Uses the OS native WebView. Preact is bundled without virtual lists or heavy frameworks.
-- **On-Demand Loading**: The selected ASR engine is loaded when speech is detected and unloaded after the configured idle timeout.
-- **No Background Processes**: Inference runs inside the Resonote process; no local HTTP servers or sub-processes are spawned.
+- **External Local Inference**: Resonote connects to an oMLX service the user starts separately. The packaged app starts no server or subprocess.
+- **Loopback Boundary**: ASR endpoint validation accepts only localhost and loopback IP addresses, keeping speech audio on the machine.
 
 ## Platform Notes
 
-- **Windows**: Captures system audio via WASAPI Loopback. Requires system WebView2.
 - **macOS**: Captures system audio via ScreenCaptureKit (macOS 13+). Requests Microphone and Screen Recording (for audio capture only) permissions.
-- **Inference defaults**: macOS uses six CPU threads; Windows uses the conservative two-thread default. Saved user settings remain authoritative.
+- **Voice detection defaults**: Silero uses six CPU threads by default. oMLX manages ASR inference settings.
 
 ## Future Extensions
 
-- **GPU Inference**: Add explicit provider configuration to `sherpa-onnx`.
+- **ASR Discovery**: Discover compatible speech models from oMLX instead of shipping a fixed model catalog.
 - **Auto-Update**: Implement Tauri updater securely using HTTPS manifests and offline code signing keys.
 - **Global Shortcuts**: Support hotkeys with custom capability permissions.

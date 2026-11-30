@@ -76,7 +76,6 @@ fn resumes_and_verifies_an_interrupted_download() {
     let directory = tempfile::tempdir().unwrap();
     let artifact = ArtifactSpec {
         file_name: "artifact.bin".to_owned(),
-        kind: ArtifactKind::VadModel,
         sha256: digest,
         size: content.len() as u64,
         url: format!("http://{address}/artifact.bin"),
@@ -122,7 +121,6 @@ fn restarts_a_complete_partial_file_with_the_wrong_checksum() {
     let directory = tempfile::tempdir().unwrap();
     let artifact = ArtifactSpec {
         file_name: "artifact.bin".to_owned(),
-        kind: ArtifactKind::VadModel,
         sha256: digest,
         size: content.len() as u64,
         url: format!("http://{address}/artifact.bin"),
@@ -140,54 +138,23 @@ fn restarts_a_complete_partial_file_with_the_wrong_checksum() {
 }
 
 #[test]
-fn catalog_uses_pinned_assets_for_every_model() {
+fn catalog_installs_only_the_small_local_vad_asset_for_omlx_asr() {
     let catalog = model_catalog();
     assert_eq!(
         catalog
             .iter()
             .map(|entry| entry.id.as_str())
             .collect::<Vec<_>>(),
-        [
-            DEFAULT_MODEL_ID,
-            "qwen3-asr-1.7b-int8",
-            "funasr-nano-int8",
-            "whisper-large-v3-int8",
-        ]
+        [DEFAULT_MODEL_ID]
     );
-    for entry in catalog {
-        let spec = model_spec(&entry.id).unwrap();
-        assert_eq!(
-            entry.total_bytes,
-            spec.artifacts.iter().map(|item| item.size).sum::<u64>()
-        );
-        assert!(spec.artifacts.iter().all(|item| item.sha256.len() == 64));
-        assert!(
-            spec.artifacts
-                .iter()
-                .any(|item| item.kind == ArtifactKind::VadModel)
-        );
-        assert!(!spec.required_files.is_empty());
-        if !spec
-            .artifacts
-            .iter()
-            .any(|item| item.kind == ArtifactKind::ModelArchive)
-        {
-            for required in &spec.required_files {
-                let expected = format!("{}/{}", spec.model_directory, required);
-                assert!(spec.artifacts.iter().any(|item| {
-                    item.kind == ArtifactKind::ModelFile && item.file_name == expected
-                }));
-            }
-        }
-    }
-
-    let qwen_1_7b = model_spec("qwen3-asr-1.7b-int8").unwrap();
-    assert!(
-        qwen_1_7b
-            .artifacts
-            .iter()
-            .any(|item| item.kind == ArtifactKind::ModelFile)
-    );
+    let entry = &catalog[0];
+    let spec = model_spec(&entry.id).unwrap();
+    assert_eq!(entry.total_bytes, 643_854);
+    assert_eq!(spec.id, "mlx-community--Qwen3-ASR-1.7B-8bit");
+    assert_eq!(spec.revision, "omlx-qwen3-asr-1.7b-8bit-silero-vad-1");
+    assert_eq!(spec.artifacts.len(), 1);
+    assert_eq!(spec.artifacts[0].file_name, "silero_vad.onnx");
+    assert_eq!(spec.artifacts[0].sha256.len(), 64);
 }
 
 #[test]
@@ -202,68 +169,27 @@ fn rejects_a_wrong_checksum_before_publishing() {
 }
 
 #[test]
-fn marker_validation_does_not_rehash_model_files() {
-    let directory = tempfile::tempdir().unwrap();
-    let manager = ModelManager::new(directory.path().to_path_buf()).unwrap();
-    let expected = b"verified-model";
-    let spec = ModelPackageSpec {
-        artifacts: vec![ArtifactSpec {
-            file_name: "model/model.bin".to_owned(),
-            kind: ArtifactKind::ModelFile,
-            sha256: hex::encode(Sha256::digest(expected)),
-            size: expected.len() as u64,
-            url: "https://example.invalid/model.bin".to_owned(),
-        }],
-        display_name: "Test model".to_owned(),
-        family: ModelFamily::Qwen3Asr,
-        id: "test-model".to_owned(),
-        model_directory: "model",
-        required_files: vec!["model.bin"],
-        revision: "test-revision".to_owned(),
-    };
-    let package = manager.package_dir(&spec);
-    fs::create_dir_all(package.join("model")).unwrap();
-    fs::write(package.join("model/model.bin"), b"changed-model!").unwrap();
-    save_marker(&package.join("install.json"), &spec).unwrap();
-
-    assert!(manager.read_valid_marker(&spec).unwrap().is_some());
-}
-
-#[test]
 fn marker_validation_still_rehashes_the_small_vad_file() {
     let directory = tempfile::tempdir().unwrap();
     let manager = ModelManager::new(directory.path().to_path_buf()).unwrap();
-    let model = b"model";
     let vad = b"verified-vad";
     let spec = ModelPackageSpec {
-        artifacts: vec![
-            ArtifactSpec {
-                file_name: "model/model.bin".to_owned(),
-                kind: ArtifactKind::ModelFile,
-                sha256: hex::encode(Sha256::digest(model)),
-                size: model.len() as u64,
-                url: "https://example.invalid/model.bin".to_owned(),
-            },
-            ArtifactSpec {
-                file_name: "silero_vad.onnx".to_owned(),
-                kind: ArtifactKind::VadModel,
-                sha256: hex::encode(Sha256::digest(vad)),
-                size: vad.len() as u64,
-                url: "https://example.invalid/silero_vad.onnx".to_owned(),
-            },
-        ],
+        artifacts: vec![ArtifactSpec {
+            file_name: "silero_vad.onnx".to_owned(),
+            sha256: hex::encode(Sha256::digest(vad)),
+            size: vad.len() as u64,
+            url: "https://example.invalid/silero_vad.onnx".to_owned(),
+        }],
         display_name: "Test model".to_owned(),
-        family: ModelFamily::Qwen3Asr,
         id: "test-model".to_owned(),
-        model_directory: "model",
-        required_files: vec!["model.bin"],
         revision: "test-revision".to_owned(),
     };
     let package = manager.package_dir(&spec);
-    fs::create_dir_all(package.join("model")).unwrap();
-    fs::write(package.join("model/model.bin"), model).unwrap();
-    fs::write(package.join("silero_vad.onnx"), b"changed-vad!").unwrap();
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("silero_vad.onnx"), vad).unwrap();
     save_marker(&package.join("install.json"), &spec).unwrap();
 
+    assert!(manager.read_valid_marker(&spec).unwrap().is_some());
+    fs::write(package.join("silero_vad.onnx"), b"changed-vad!").unwrap();
     assert!(manager.read_valid_marker(&spec).unwrap().is_none());
 }

@@ -35,12 +35,11 @@
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
-      "icons/icon.icns",
-      "icons/icon.ico"
+      "icons/icon.icns"
     ],
     "longDescription": "A resource-conscious local recorder for microphone and system audio with on-device speech transcription.",
     "shortDescription": "Local audio recording and transcription",
-    "targets": "all",
+    "targets": ["app", "dmg"],
     "macOS": {
       "minimumSystemVersion": "13.0"
     }

@@ -43,6 +43,42 @@ fn durably_enqueues_speech_without_an_installed_model() {
 }
 
 #[test]
+fn appends_multiple_speech_segments_to_the_same_document() {
+    let directory = tempfile::tempdir().unwrap();
+    let manager = Arc::new(ModelManager::new(directory.path().join("models")).unwrap());
+    let service = TranscriptionService::new(manager);
+    let session = directory.path().join("session");
+    fs::create_dir_all(&session).unwrap();
+    let settings = TranscriptionSettings::default();
+    let translation = TranslationSnapshot::default();
+
+    for index in 0..2 {
+        let start_sample = index * 1_600;
+        service
+            .enqueue(
+                &session,
+                "session-1",
+                &SpeechSegment {
+                    end_sample: start_sample + 1_600,
+                    peak_probability: 0.9,
+                    samples: vec![0.25; 1_600],
+                    start_sample,
+                },
+                &settings,
+                &translation,
+            )
+            .unwrap();
+    }
+
+    let document = load_document(&session.join(DOCUMENT_NAME)).unwrap();
+    assert_eq!(document.model_id, DEFAULT_MODEL_ID);
+    assert_eq!(document.segments.len(), 2);
+    assert_eq!(document.segments[0].id, 1);
+    assert_eq!(document.segments[1].id, 2);
+    assert!(session.join(&document.segments[1].audio_file).exists());
+}
+
+#[test]
 fn updates_languages_for_an_active_session() {
     let directory = tempfile::tempdir().unwrap();
     let manager = Arc::new(ModelManager::new(directory.path().join("models")).unwrap());
@@ -166,6 +202,7 @@ fn recovery_returns_processing_segments_to_pending() {
     let session = directory.path().join("session");
     fs::create_dir_all(&session).unwrap();
     let document = TranscriptDocument {
+        endpoint: crate::settings::DEFAULT_OMLX_ENDPOINT.to_owned(),
         forced_language: "auto".to_owned(),
         model_id: "qwen3-asr-0.6b-int8".to_owned(),
         schema_version: 1,
@@ -197,6 +234,8 @@ fn recovery_returns_processing_segments_to_pending() {
         TranscriptSegmentStatus::Pending
     );
     assert_eq!(recovered.status, TranscriptDocumentStatus::Pending);
+    assert_eq!(recovered.model_id, DEFAULT_MODEL_ID);
+    assert_eq!(recovered.endpoint, crate::settings::DEFAULT_OMLX_ENDPOINT);
 }
 
 #[test]
@@ -205,6 +244,7 @@ fn a_late_transcript_save_cannot_recreate_a_deleted_session() {
     let session = directory.path().join("session");
     fs::create_dir_all(&session).unwrap();
     let document = TranscriptDocument {
+        endpoint: crate::settings::DEFAULT_OMLX_ENDPOINT.to_owned(),
         forced_language: "auto".to_owned(),
         model_id: "qwen3-asr-0.6b-int8".to_owned(),
         schema_version: 1,
@@ -268,6 +308,7 @@ fn persisted_transcripts_carry_a_secret_free_translation_snapshot() {
             .unwrap()
             .to_string();
     let document = TranscriptDocument {
+        endpoint: crate::settings::DEFAULT_OMLX_ENDPOINT.to_owned(),
         forced_language: "auto".to_owned(),
         model_id: "qwen3-asr-0.6b-int8".to_owned(),
         schema_version: 1,
@@ -290,6 +331,7 @@ fn persisted_transcripts_carry_a_secret_free_translation_snapshot() {
 #[test]
 fn reads_older_transcripts_without_an_auth_mode() {
     let mut value = serde_json::to_value(TranscriptDocument {
+        endpoint: crate::settings::DEFAULT_OMLX_ENDPOINT.to_owned(),
         forced_language: "auto".to_owned(),
         model_id: "qwen3-asr-0.6b-int8".to_owned(),
         schema_version: 1,

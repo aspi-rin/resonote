@@ -5,7 +5,7 @@ use std::sync::{
 use std::time::Instant;
 
 use cpal::{
-    Device, FromSample, Host, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
+    Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
     SupportedStreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
@@ -48,13 +48,8 @@ pub struct CaptureSession {
 }
 
 enum CaptureBackend {
-    Cpal {
-        _stream: Stream,
-    },
-    #[cfg(target_os = "macos")]
-    ScreenCaptureKit {
-        _capture: macos::SystemAudioCapture,
-    },
+    Cpal { _stream: Stream },
+    ScreenCaptureKit { _capture: macos::SystemAudioCapture },
 }
 
 impl CaptureSession {
@@ -67,7 +62,6 @@ pub fn start_capture(
     source: CaptureSource,
     sender: Sender<CaptureEvent>,
 ) -> Result<CaptureSession, CaptureError> {
-    #[cfg(target_os = "macos")]
     if source == CaptureSource::System {
         return macos::start_system_audio(sender);
     }
@@ -78,17 +72,16 @@ fn start_cpal_capture(
     source: CaptureSource,
     sender: Sender<CaptureEvent>,
 ) -> Result<CaptureSession, CaptureError> {
-    let host = capture_host()?;
-    let device = select_default_device(&host, source)?;
+    let device = cpal::default_host()
+        .default_input_device()
+        .ok_or_else(|| CaptureError::DeviceUnavailable("system default".to_owned()))?;
     let device_name = device
         .description()
         .map(|description| description.name().to_owned())
         .unwrap_or_else(|_| device.to_string());
-    let supported = match source {
-        CaptureSource::Microphone => device.default_input_config(),
-        CaptureSource::System => device.default_output_config(),
-    }
-    .map_err(|error| CaptureError::Backend(error.to_string()))?;
+    let supported = device
+        .default_input_config()
+        .map_err(|error| CaptureError::Backend(error.to_string()))?;
     let sample_rate = supported.sample_rate();
     let channels = supported.channels();
     let stream = build_stream(device, supported, source, sender)?;
@@ -112,18 +105,6 @@ pub enum CaptureError {
     DeviceUnavailable(String),
     #[error("sample format '{0}' is not supported")]
     UnsupportedSampleFormat(String),
-}
-
-fn capture_host() -> Result<Host, CaptureError> {
-    Ok(cpal::default_host())
-}
-
-fn select_default_device(host: &Host, source: CaptureSource) -> Result<Device, CaptureError> {
-    match source {
-        CaptureSource::Microphone => host.default_input_device(),
-        CaptureSource::System => host.default_output_device(),
-    }
-    .ok_or_else(|| CaptureError::DeviceUnavailable("system default".to_owned()))
 }
 
 fn build_stream(
@@ -193,7 +174,6 @@ where
         .map_err(|error| CaptureError::Backend(error.to_string()))
 }
 
-#[cfg(target_os = "macos")]
 mod macos {
     use super::*;
     use screencapturekit::prelude::*;
