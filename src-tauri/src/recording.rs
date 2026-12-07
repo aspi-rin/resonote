@@ -146,7 +146,7 @@ impl RecordingService {
                 .models
                 .as_ref()
                 .ok_or(RecordingError::MissingModelManager)?;
-            Some(manager.installed_vad_path(&transcription_settings.model_id)?)
+            Some(manager.installed_vad_path()?)
         } else {
             None
         };

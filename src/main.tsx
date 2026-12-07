@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { render } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { resolveLanguage, translator, type TranslationKey } from "./i18n";
 import packageMetadata from "../package.json";
 import {
@@ -60,7 +60,6 @@ import {
   type HistoryEntry,
   type MeetingContextContent,
   type MeetingNotesStatusEvent,
-  type ModelCatalogEntry,
   type ModelDownloadStatus,
   type OutputLanguage,
   type ProviderKind,
@@ -88,10 +87,6 @@ interface LiveTranscript {
 }
 
 const EMPTY_GLOBAL_CONTEXT_DOCUMENT: GlobalContextDocument = { content: EMPTY_GLOBAL_CONTEXT, revision: 0, schemaVersion: 1, updatedAt: "" };
-const FALLBACK_MODEL_CATALOG: ModelCatalogEntry[] = [
-  { displayName: "oMLX · Qwen3-ASR 1.7B 8-bit", id: "mlx-community--Qwen3-ASR-1.7B-8bit", totalBytes: 643_854 },
-];
-
 const KEEP_SECRETS: SettingsSecretUpdates = { meetingNotesApiKey: { action: "keep" }, translationApiKey: { action: "keep" } };
 const NO_TEST_ERRORS: Record<ProviderKind, string | null> = { meetingNotes: null, translation: null };
 const NO_FETCHED_MODELS: Record<ProviderKind, string[]> = { meetingNotes: [], translation: [] };
@@ -129,13 +124,10 @@ export function App() {
   const [tab, setTab] = useState<Tab>("record");
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [recording, setRecording] = useState<RecordingStatus>(DEFAULT_RECORDING_STATUS);
-  const [models, setModels] = useState<ModelCatalogEntry[]>(FALLBACK_MODEL_CATALOG);
   const [model, setModel] = useState<ModelDownloadStatus>(DEFAULT_MODEL_STATUS);
   const [transcription, setTranscription] = useState<TranscriptionStatus>(DEFAULT_TRANSCRIPTION_STATUS);
   const [liveTranscript, setLiveTranscript] = useState<LiveTranscript>({ segments: [], sessionId: null, translations: [] });
   const liveTranscriptSession = useRef<string | null>(null);
-  const selectedModelId = useRef(DEFAULT_SETTINGS.transcription.modelId);
-  const modelSelectionVersion = useRef(0);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [version, setVersion] = useState(packageMetadata.version);
   const [loading, setLoading] = useState(true);
@@ -349,19 +341,16 @@ export function App() {
     }
     try {
       const loadedSettings = await invoke<AppSettings>("get_settings");
-      selectedModelId.current = loadedSettings.transcription.modelId;
-      const [loadedRecording, loadedModels, loadedModel, loadedTranscription, loadedHistory, loadedGlobalContext, info] =
+      const [loadedRecording, loadedModel, loadedTranscription, loadedHistory, loadedGlobalContext, info] =
         await Promise.all([
           invoke<RecordingStatus>("get_recording_status"),
-          invoke<ModelCatalogEntry[]>("list_transcription_models"),
-          invoke<ModelDownloadStatus>("get_model_status", { modelId: loadedSettings.transcription.modelId }),
+          invoke<ModelDownloadStatus>("get_model_status"),
           invoke<TranscriptionStatus>("get_transcription_status"),
           invoke<HistoryEntry[]>("list_recording_history", { limit: 100 }),
           invoke<GlobalContextDocument>("get_global_context"),
           invoke<{ version: string }>("app_info"),
         ]);
       applyPersisted(loadedSettings);
-      setModels(loadedModels);
       liveTranscriptSession.current = loadedRecording.sessionId;
       setRecording(loadedRecording);
       setModel(loadedModel);
@@ -392,7 +381,7 @@ export function App() {
         if (event.payload.phase === "idle") void refreshHistory();
       }),
       listen<ModelDownloadStatus>("model-download-status", (event) => {
-        if (event.payload.modelId === selectedModelId.current) setModel(event.payload);
+        setModel(event.payload);
       }),
       listen<TranscriptionStatus>("transcription-status", (event) => setTranscription(event.payload)),
       listen<TranscriptSegmentUpdate>("transcript-segment", (event) => {
@@ -681,41 +670,7 @@ export function App() {
       return;
     }
     setError(null);
-    const modelId = settings.transcription.modelId;
-    void invoke<ModelDownloadStatus>("install_model", { modelId })
-      .then((status) => {
-        if (status.modelId === selectedModelId.current) setModel(status);
-      })
-      .catch((reason) => {
-        if (modelId === selectedModelId.current) setError(String(reason));
-      });
-  };
-
-  const selectModel = async (modelId: string) => {
-    const selectionVersion = ++modelSelectionVersion.current;
-    const cancelCurrentDownload = model.phase === "downloading" && model.modelId !== modelId;
-    const selected = models.find((item) => item.id === modelId);
-    selectedModelId.current = modelId;
-    update((next) => { next.transcription.modelId = modelId; });
-    setModel({
-      ...DEFAULT_MODEL_STATUS,
-      modelId,
-      totalBytes: selected?.totalBytes ?? 0,
-    });
-    if (!isTauri) {
-      return;
-    }
-    setError(null);
-    setModelTransitioning(true);
-    try {
-      if (cancelCurrentDownload) await invoke("cancel_model_install");
-      const status = await invoke<ModelDownloadStatus>("get_model_status", { modelId });
-      if (status.modelId === selectedModelId.current) setModel(status);
-    } catch (reason) {
-      if (modelId === selectedModelId.current) setError(String(reason));
-    } finally {
-      if (selectionVersion === modelSelectionVersion.current) setModelTransitioning(false);
-    }
+    void invoke<ModelDownloadStatus>("install_model").then(setModel).catch((reason) => setError(String(reason)));
   };
 
   const cancelModel = async () => {
@@ -778,7 +733,7 @@ export function App() {
         <span class="version">{t("version")} {version}</span>
       </header>
 
-      <main class="main-panel" tabIndex={0} aria-label={t(tab)}>
+      <main class={tab === "record" ? "main-panel recording-panel" : "main-panel"} tabIndex={0} aria-label={t(tab)}>
         <div class={`main-content ${tab === "record" ? "record-content" : ""}`}>
           <header class="topbar">
             <h1>{t(tab)}</h1>
@@ -789,7 +744,7 @@ export function App() {
 
           {tab === "record" && <RecordView t={t} settings={settings} recording={recording} transcription={transcription} model={model} liveSegments={liveTranscript.segments} liveTranslations={liveTranscript.translations} busy={busy} isActive={isActive} changeLanguages={changeRecordingLanguages} changeSource={changeAudioSource} start={startRecording} stop={stopRecording} />}
           {tab === "history" && <HistoryView t={t} locale={locale} history={history} analyses={analyses} analysisBusy={analysisBusy} analysisErrors={analysisErrors} analysisStatuses={analysisStatuses} expanded={expanded} globalContext={globalContext.content} settings={settings} cancel={(sessionId) => controlRun(sessionId, "cancel_session_analysis")} generate={generateAnalysis} openSettings={() => setTab("settings")} retry={(sessionId) => controlRun(sessionId, "retry_session_analysis")} saveContext={(sessionId, content) => void saveMeetingContext(sessionId, content)} toggle={toggleSession} refresh={() => void refreshHistory()} open={(sessionId) => void invoke("open_recording_directory", { sessionId }).catch((reason) => setError(String(reason)))} remove={(sessionId) => void deleteRecording(sessionId)} />}
-          {tab === "settings" && <SettingsView t={t} locale={locale} settings={settings} models={models} busy={busy || isActive} modelTransitioning={modelTransitioning} saved={saved} update={update} model={model} selectModel={(modelId) => void selectModel(modelId)} installModel={installModel} cancelModel={() => void cancelModel()} chooseOutputDirectory={() => void chooseOutputDirectory()} globalContext={globalDraft} globalNotice={globalNotice} globalRevision={globalContext.revision} saveGlobalContext={() => void saveGlobalContext()} providerFetch={{ errors: fetchErrors, fetch: (provider) => void fetchProviderModels(provider), models: fetchedModels, running: fetchingModels }} providerKeys={{ blocked, focus: focusApiKey, secrets, update: updateApiKey, values: apiKeys }} providerTest={{ confirmed, errors: testErrors, running: testing, test: (provider) => void testProvider(provider) }} updateGlobalContext={setGlobalDraft} />}
+          {tab === "settings" && <SettingsView t={t} locale={locale} settings={settings} busy={busy || isActive} modelTransitioning={modelTransitioning} saved={saved} update={update} model={model} installModel={installModel} cancelModel={() => void cancelModel()} chooseOutputDirectory={() => void chooseOutputDirectory()} globalContext={globalDraft} globalNotice={globalNotice} globalRevision={globalContext.revision} saveGlobalContext={() => void saveGlobalContext()} providerFetch={{ errors: fetchErrors, fetch: (provider) => void fetchProviderModels(provider), models: fetchedModels, running: fetchingModels }} providerKeys={{ blocked, focus: focusApiKey, secrets, update: updateApiKey, values: apiKeys }} providerTest={{ confirmed, errors: testErrors, running: testing, test: (provider) => void testProvider(provider) }} updateGlobalContext={setGlobalDraft} />}
         </div>
       </main>
     </div>
@@ -816,7 +771,8 @@ function RecordView({ t, settings, recording, transcription, model, liveSegments
     return isActive && Number.isFinite(peak) ? Math.max(0, Math.min(1, peak)) : 0;
   });
   return <div class="view-stack record-view">
-    <section class={`record-card ${isActive ? "active" : ""}`}>
+    <section class="panel-card transcript-panel">
+    <div class={`record-status ${isActive ? "active" : ""}`}>
       <div class="record-summary"><span class="record-label">{isActive ? t("recording") : t("ready")}</span><strong class="timer">{formatDuration(recording.elapsedMs)}</strong><span class="session-meta">{recording.segmentCount} {t("segments").toLowerCase()}</span></div>
       <div class="record-wave" aria-hidden="true">{waveform.map((peak, index) => <i key={index} style={{ height: `${2 + Math.sqrt(peak) * 66}px` }} />)}</div>
       <div class="record-signal" role="group" aria-label={t("liveSignal")}>
@@ -825,11 +781,12 @@ function RecordView({ t, settings, recording, transcription, model, liveSegments
         <Level label={t("system")} value={recording.systemDb} muted={currentSource === "microphone"} />
       </div>
 
-    </section>
+    </div>
 
     {recording.transcriptionError && <div class="error-banner" role="alert"><strong>{t("transcriptionFailed")}</strong><span>{recording.transcriptionError}</span></div>}
 
-    <LiveTranscriptPanel t={t} segments={liveSegments} translations={liveTranslations} settings={settings} transcription={transcription} model={model} disabled={languageSwitchingDisabled} changeLanguages={changeLanguages} />
+    <LiveTranscriptPanel key={recording.sessionId ?? "idle"} t={t} segments={liveSegments} translations={liveTranslations} settings={settings} transcription={transcription} model={model} disabled={languageSwitchingDisabled} changeLanguages={changeLanguages} />
+    </section>
     <div class="record-toolbar">
       <label class="record-source transcript-control">
         <span>{t("source")}</span>
@@ -840,10 +797,6 @@ function RecordView({ t, settings, recording, transcription, model, liveSegments
   </div>;
 }
 
-const TRANSCRIPT_MIN_HEIGHT = 120;
-const TRANSCRIPT_MAX_HEIGHT = 520;
-const TRANSCRIPT_HEIGHT_STEP = 24;
-
 function LiveTranscriptPanel({ t, segments, translations, settings, transcription, model, disabled, changeLanguages }: ViewProps & {
   segments: TranscriptSegment[];
   translations: TranslationSegment[];
@@ -853,49 +806,24 @@ function LiveTranscriptPanel({ t, segments, translations, settings, transcriptio
   disabled: boolean;
   changeLanguages: (recognitionLanguage: string, translationEnabled: boolean, translationTargetLanguage: string) => void;
 }) {
-  const [height, setHeight] = useState(220);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedToBottom = useRef(true);
 
-  useEffect(() => {
+  const followLatest = () => {
     const scroller = scrollRef.current;
     if (scroller && pinnedToBottom.current) scroller.scrollTop = scroller.scrollHeight;
-  }, [segments, translations]);
-
+  };
+  useLayoutEffect(followLatest, [segments, translations]);
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(followLatest);
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, []);
   const trackScroll = () => {
     const scroller = scrollRef.current;
-    if (scroller) pinnedToBottom.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
-  };
-
-  const clampHeight = (value: number) => Math.min(TRANSCRIPT_MAX_HEIGHT, Math.max(TRANSCRIPT_MIN_HEIGHT, value));
-
-  const beginResize = (event: preact.JSX.TargetedPointerEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    const handle = event.currentTarget;
-    const startY = event.clientY;
-    const startHeight = height;
-    handle.focus();
-    handle.setPointerCapture(event.pointerId);
-    const move = (pointer: PointerEvent) => setHeight(clampHeight(startHeight + pointer.clientY - startY));
-    const finish = () => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", finish);
-      handle.removeEventListener("pointercancel", finish);
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", finish);
-    handle.addEventListener("pointercancel", finish);
-  };
-
-  const nudgeResize = (event: preact.JSX.TargetedKeyboardEvent<HTMLDivElement>) => {
-    if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    if (event.key === "Home") setHeight(TRANSCRIPT_MIN_HEIGHT);
-    else if (event.key === "End") setHeight(TRANSCRIPT_MAX_HEIGHT);
-    else {
-      const delta = event.key === "ArrowUp" ? -TRANSCRIPT_HEIGHT_STEP : TRANSCRIPT_HEIGHT_STEP;
-      setHeight((current) => clampHeight(current + delta));
-    }
+    if (scroller) pinnedToBottom.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 1;
   };
 
   const updateTranslationLanguage = (value: string) => {
@@ -906,15 +834,14 @@ function LiveTranscriptPanel({ t, segments, translations, settings, transcriptio
     );
   };
 
-  return <section class="panel-card transcript-panel">
+  return <>
     <div class="section-heading"><div><span class="section-icon"><Icon name="text" /></span><div><h2>{t("liveTranscript")}</h2><p>{t("liveTranscriptHint")}</p></div></div><div class="transcript-heading-meta"><TranscriptionBadge t={t} status={transcription} model={model} /><div class="transcript-controls"><label class="transcript-control"><span>{t("recognitionLanguage")}</span><select disabled={disabled} value={settings.transcription.language} onChange={(event) => changeLanguages(event.currentTarget.value, settings.translation.enabled, settings.translation.targetLanguage)}><option value="auto">Auto</option><option value="zh-CN">{t("languageChineseShort")}</option><option value="Japanese">{t("languageJapaneseShort")}</option><option value="en-US">{t("languageEnglishShort")}</option></select></label><label class="transcript-control"><span>{t("translationLanguage")}</span><select disabled={disabled} value={settings.translation.enabled ? settings.translation.targetLanguage : "off"} onChange={(event) => updateTranslationLanguage(event.currentTarget.value)}><option value="off">{t("noTranslation")}</option><option value="Chinese">{t("languageChineseShort")}</option><option value="Japanese">{t("languageJapaneseShort")}</option><option value="English">{t("languageEnglishShort")}</option></select></label></div></div></div>
-    <div class="transcript-scroll" tabIndex={0} aria-label={t("liveTranscript")} style={{ height: `${height}px` }} ref={scrollRef} onScroll={trackScroll} aria-live="polite" aria-relevant="additions text">
+    <div class="transcript-scroll" tabIndex={0} aria-label={t("liveTranscript")} ref={scrollRef} onScroll={trackScroll} aria-live="polite" aria-relevant="additions text">
       {segments.length === 0
         ? <p class="transcript-empty">{t("liveTranscriptEmpty")}</p>
         : <ol class="transcript-list">{segments.filter((segment) => segment.status !== "complete" || hasSpokenContent(segment.text)).map((segment) => { const translation = translations.find((item) => item.segmentId === segment.id); return <li class={`transcript-row ${segment.status} ${translation ? "bilingual" : ""}`} key={segment.id}><time>{formatDuration(segment.startMs)}</time><div class="transcript-copy"><span class="transcript-source">{segmentText(t, segment)}</span>{translation && <span class={`transcript-translation ${translation.status}`}>{translationText(t, translation)}</span>}</div></li>; })}</ol>}
     </div>
-    <div class="transcript-resize" role="separator" aria-orientation="horizontal" aria-label={t("resizeTranscript")} aria-valuemin={TRANSCRIPT_MIN_HEIGHT} aria-valuemax={TRANSCRIPT_MAX_HEIGHT} aria-valuenow={height} tabIndex={0} onPointerDown={beginResize} onKeyDown={nudgeResize} />
-  </section>;
+  </>;
 }
 
 function TranscriptionBadge({ t, status, model }: ViewProps & { status: TranscriptionStatus; model: ModelDownloadStatus }) {
@@ -939,8 +866,8 @@ export function HistoryView({ t, locale, history, analyses, analysisBusy, analys
   </div>;
 }
 
-export function SettingsView({ t, locale, settings, models, busy, modelTransitioning, saved, update, model, selectModel, installModel, cancelModel, chooseOutputDirectory, globalContext, globalNotice, globalRevision, saveGlobalContext, providerFetch, providerKeys, providerTest, updateGlobalContext }: ViewProps & {
-  locale: OutputLanguage; settings: AppSettings; models: ModelCatalogEntry[]; busy: boolean; modelTransitioning: boolean; saved: boolean; update: (mutate: (next: AppSettings) => void) => void; model: ModelDownloadStatus; selectModel: (modelId: string) => void; installModel: () => void; cancelModel: () => void; chooseOutputDirectory: () => void;
+export function SettingsView({ t, locale, settings, busy, modelTransitioning, saved, update, model, installModel, cancelModel, chooseOutputDirectory, globalContext, globalNotice, globalRevision, saveGlobalContext, providerFetch, providerKeys, providerTest, updateGlobalContext }: ViewProps & {
+  locale: OutputLanguage; settings: AppSettings; busy: boolean; modelTransitioning: boolean; saved: boolean; update: (mutate: (next: AppSettings) => void) => void; model: ModelDownloadStatus; installModel: () => void; cancelModel: () => void; chooseOutputDirectory: () => void;
   globalContext: GlobalContextContent; globalNotice: string | null; globalRevision: number; saveGlobalContext: () => void; providerFetch: ProviderFetchProps; providerKeys: ProviderKeyProps; providerTest: ProviderTestProps; updateGlobalContext: (content: GlobalContextContent) => void;
 }) {
   const anyBlocked = providerKeys.blocked.meetingNotes || providerKeys.blocked.translation;
@@ -958,7 +885,7 @@ export function SettingsView({ t, locale, settings, models, busy, modelTransitio
     <SettingsSection icon="archive" title={t("asr")} action={<ModelActionButton t={t} model={model} busy={modelTransitioning} install={installModel} cancel={cancelModel} />}>
       <div class="form-grid">
         <TextField label={t("transcriptionEndpoint")} type="url" value={settings.transcription.endpoint} onChange={(value) => update((next) => { next.transcription.endpoint = value; })} />
-        <SelectField label={t("transcriptionModel")} value={settings.transcription.modelId} onChange={selectModel} options={models.map((item) => ({ value: item.id, label: item.displayName }))} />
+        <AsrModelField key={settings.transcription.endpoint.trim()} t={t} endpoint={settings.transcription.endpoint.trim()} value={settings.transcription.modelId} disabled={busy} onChange={(value) => update((next) => { next.transcription.modelId = value; })} />
       </div>
       <div class="form-grid">
         <SelectField label={t("recognitionLanguage")} value={settings.transcription.language} onChange={(value) => update((next) => { next.transcription.language = value; })} options={[{ value: "auto", label: t("automatic") }, { value: "zh-CN", label: t("chinese") }, { value: "en-US", label: t("english") }, { value: "Japanese", label: t("japanese") }]} />
@@ -977,6 +904,40 @@ export function SettingsView({ t, locale, settings, models, busy, modelTransitio
 
     <SettingsSection icon="gear" title={t("appearance")}><div class="form-grid"><SelectField label={t("theme")} value={settings.desktop.theme} onChange={(value) => update((next) => { next.desktop.theme = value as AppSettings["desktop"]["theme"]; })} options={[{ value: "system", label: t("themeSystem") }, { value: "light", label: t("themeLight") }, { value: "dark", label: t("themeDark") }]} /><SelectField label={t("language")} value={settings.desktop.language} onChange={(value) => update((next) => { next.desktop.language = value as AppSettings["desktop"]["language"]; })} options={[{ value: "system", label: t("langSystem") }, { value: "zh-CN", label: t("langChinese") }, { value: "en-US", label: t("langEnglish") }]} /></div></SettingsSection>
     <div class={`save-bar ${anyBlocked || saved ? "active" : ""}`}>{anyBlocked && <p class="save-blocked">{t("insecureEndpointBlocked")}</p>}<p aria-live="polite" class="save-state">{saved && <><Icon name="check" />{t("saved")}</>}</p></div>
+  </div>;
+}
+
+function AsrModelField({ t, endpoint, value, disabled, onChange }: ViewProps & {
+  endpoint: string; value: string; disabled: boolean; onChange: (id: string) => void;
+}) {
+  const [ids, setIds] = useState<string[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    let disposed = false;
+    let pending = false;
+    const load = async () => {
+      if (pending) return;
+      pending = true;
+      try {
+        const available = await invoke<string[]>("list_transcription_models", { endpoint });
+        if (!disposed) { setIds(available); setFailed(false); }
+      } catch {
+        if (!disposed) { setIds(null); setFailed(true); }
+      } finally { pending = false; }
+    };
+    const initial = window.setTimeout(load, 250);
+    const poll = window.setInterval(load, 30000);
+    return () => { disposed = true; window.clearTimeout(initial); window.clearInterval(poll); };
+  }, [endpoint, refresh]);
+
+  const missing = ids !== null && !ids.includes(value);
+  const options = ids?.includes(value) ? ids : [value, ...(ids ?? [])];
+  return <div class="field">
+    <SelectField label={t("transcriptionModel")} value={value} disabled={disabled || !ids?.length} onChange={onChange}
+      options={options.map((id) => ({ value: id, label: id, disabled: missing && id === value }))} />
+    <div><button type="button" class="icon-button" onClick={() => setRefresh((n) => n + 1)}><Icon name="refresh" />{t("refresh")}</button></div>
+    <small role="status">{failed ? t("asrCatalogUnavailable") : ids === null ? t("asrCatalogLoading") : !ids.length ? t("asrCatalogEmpty") : missing ? t("asrSelectionMissing") : ""}</small>
   </div>;
 }
 

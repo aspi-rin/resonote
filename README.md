@@ -18,7 +18,7 @@ Resonote requires macOS 13 or later. Allow Microphone access to record your mic 
 
 ## Quick Start
 
-1. **Start oMLX**: Load `mlx-community/Qwen3-ASR-1.7B-8bit` and expose the OpenAI-compatible API on `http://127.0.0.1:8000/v1`. Resonote requests it with the oMLX model id `mlx-community--Qwen3-ASR-1.7B-8bit`.
+1. **Start oMLX**: Load a speech-to-text model in oMLX and enter its local API address in Settings (default `http://127.0.0.1:8000/v1`). Choose the transcription model from the IDs advertised by that service. If the model is renamed or removed, refresh the list and select its replacement.
 2. **Configure**: Open **Settings** to choose the output directory, audio format, oMLX endpoint, transcription model, and translation settings.
 3. **Prepare Voice Detection**: Download the pinned 644 KB Silero VAD asset from the **Transcription model** settings section.
 4. **Record**: Go to **Record** and click **Start**. The audio source can be switched while recording; real-time transcripts and translations appear in the live panel.
