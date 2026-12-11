@@ -126,10 +126,11 @@ pub fn resolve_context_pointer<'a>(context: &'a Value, pointer: &str) -> Option<
     Some(current)
 }
 
-/// The one place a model reply is unwrapped: bare JSON or exactly one Markdown
-/// JSON fence, and nothing else.
+/// The one place a model reply is unwrapped: optional leading `<think>...</think>`
+/// reasoning block followed by bare JSON or exactly one Markdown JSON fence, and
+/// nothing else.
 pub fn json_payload(body: &str) -> Option<&str> {
-    let trimmed = body.trim();
+    let trimmed = strip_leading_think_block(body.trim())?;
     let Some(fenced) = trimmed.strip_prefix("```") else {
         return Some(trimmed);
     };
@@ -142,6 +143,14 @@ pub fn json_payload(body: &str) -> Option<&str> {
         .trim()
         .is_empty()
         .then(|| remainder[..end].trim())
+}
+
+fn strip_leading_think_block(body: &str) -> Option<&str> {
+    let Some(rest) = body.strip_prefix("<think>") else {
+        return Some(body);
+    };
+    let (_, after) = rest.split_once("</think>")?;
+    Some(after.trim())
 }
 
 fn array_index(token: &str) -> Option<usize> {

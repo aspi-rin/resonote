@@ -76,8 +76,10 @@ struct FakeProvider {
     clean_padding: usize,
     faults: Mutex<VecDeque<Option<ChatError>>>,
     gate: Mutex<Option<(usize, crossbeam_channel::Receiver<()>)>>,
+    max_clean_parts: Option<usize>,
     requests: Mutex<Vec<RecordedChatRequest>>,
     summary_padding: usize,
+    truncate_when_max_tokens_none: bool,
 }
 
 impl FakeProvider {
@@ -171,6 +173,20 @@ impl ChatCompletionPort for FakeProvider {
         }
         if let Some(fault) = self.faults.lock().unwrap().pop_front().flatten() {
             return Err(fault);
+        }
+        if self.truncate_when_max_tokens_none && request.max_tokens.is_none() {
+            return Err(ChatError::OutputTruncated);
+        }
+        if let Some(limit) = self.max_clean_parts {
+            if let Ok(user) = serde_json::from_str::<Value>(request.messages[1].content) {
+                if user
+                    .get("parts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|parts| parts.len() > limit)
+                {
+                    return Err(ChatError::OutputTruncated);
+                }
+            }
         }
         Ok(answer(
             request.messages[1].content,
@@ -631,11 +647,7 @@ fn cleans_and_summarizes_a_session_end_to_end() {
     assert_eq!(requests[0].messages[0].1, CLEAN_SYSTEM_PROMPT);
     assert_eq!(requests[0].api_key.as_deref(), Some(API_KEY));
     assert_eq!(requests[0].model, "local-model");
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.max_tokens == Some(MAX_OUTPUT_TOKENS))
-    );
+    assert!(requests.iter().all(|request| request.max_tokens.is_none()));
     let user: Value = serde_json::from_str(&requests[0].messages[1].1).unwrap();
     assert!(user.get("globalContext").is_some());
     assert!(user.get("meetingContext").is_some());
@@ -1315,6 +1327,64 @@ fn restart_after_delete_crash(forget: bool, remove: bool) {
     assert_eq!(notes.recover_catalog().unwrap(), 0);
     assert!(!fixture.session_dir.exists());
     assert!(!fixture.session_dir.join(DOCUMENT_NAME).exists());
+}
+
+#[test]
+fn escalates_max_tokens_after_truncation_when_provider_default_is_low() {
+    let fixture = setup(Setup::default());
+    let provider = Arc::new(FakeProvider {
+        truncate_when_max_tokens_none: true,
+        ..FakeProvider::default()
+    });
+    let service = fixture.service_using(
+        fixture.lifecycle.clone(),
+        provider.clone(),
+        Arc::new(|_| {}),
+    );
+
+    fixture.generate(&service, GenerateMode::Ensure).unwrap();
+    let run = fixture.wait_for(AnalysisState::Complete);
+
+    assert_eq!(run.state, AnalysisState::Complete);
+    let requests = provider.requests();
+    assert_eq!(requests[0].max_tokens, None);
+    assert!(
+        requests[1..]
+            .iter()
+            .all(|request| request.max_tokens == Some(MAX_OUTPUT_TOKENS))
+    );
+}
+
+#[test]
+fn splits_a_truncated_clean_chunk_into_smaller_halves() {
+    let fixture = setup(Setup {
+        budget: 20_000,
+        texts: (1..=6).map(|n| format!("segment {n} discussion")).collect(),
+        ..Setup::default()
+    });
+    let provider = Arc::new(FakeProvider {
+        max_clean_parts: Some(2),
+        ..FakeProvider::default()
+    });
+    let service = fixture.service_using(
+        fixture.lifecycle.clone(),
+        provider.clone(),
+        Arc::new(|_| {}),
+    );
+
+    fixture.generate(&service, GenerateMode::Ensure).unwrap();
+    let run = fixture.wait_for(AnalysisState::Complete);
+
+    assert_eq!(run.state, AnalysisState::Complete);
+    let document = fixture.document();
+    let result = document
+        .last_successful_result
+        .expect("clean splitting produced a completed result");
+    assert_eq!(result.cleaned.segments.len(), 6);
+    for (idx, segment) in result.cleaned.segments.iter().enumerate() {
+        assert_eq!(segment.segment_id, (idx + 1) as u32);
+    }
+    assert!(provider.clean_keys().iter().any(|keys| keys.len() <= 2));
 }
 
 #[test]
