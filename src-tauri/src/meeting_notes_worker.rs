@@ -10,10 +10,11 @@ use serde::Serialize;
 use crate::{
     meeting_notes_document::{
         AnalysisResult, AnalysisState, CheckpointStage, CheckpointUnit, CheckpointUnitState,
-        CleanResult, CleanedPart, CleanedSegment, DOCUMENT_NAME, InputQuality, InputQualityKind,
-        InputSnapshot, MeetingNotesDocument, MeetingNotesError, MeetingNotesErrorCode,
-        MeetingNotesRun, MeetingSummary, RunError, RunProgress, RunStage, SourceSessionStatus,
-        SourceTranscriptStatus, SummaryMode, chat_error_code, load_document, save_document,
+        CleanPartResult, CleanResult, CleanedPart, CleanedSegment, DOCUMENT_NAME, InputQuality,
+        InputQualityKind, InputSnapshot, MeetingNotesDocument, MeetingNotesError,
+        MeetingNotesErrorCode, MeetingNotesRun, MeetingSummary, RunError, RunProgress, RunStage,
+        SourceSessionStatus, SourceTranscriptStatus, SummaryMode, chat_error_code, load_document,
+        save_document,
     },
     meeting_notes_pipeline::{
         CLEAN_SYSTEM_PROMPT, MAX_OUTPUT_TOKENS, SummaryPlan, SummaryScope, chat_messages,
@@ -22,7 +23,7 @@ use crate::{
         plan_summary, reassemble_clean_result, reduce_user_message, summary_system_prompt,
         summary_user_message,
     },
-    openai_compatible::ChatRequest,
+    openai_compatible::{ChatError, ChatRequest},
 };
 
 use super::{
@@ -54,6 +55,30 @@ enum RunOutcome {
     Cancelled,
     Dropped,
     Failed,
+}
+
+enum RetryOutcome<T> {
+    Done(T),
+    SplitRequired,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MaxTokensPolicy {
+    /// Leave `max_tokens` unset so thinking-by-default models keep their provider ceiling.
+    Default,
+    /// Pin `MAX_OUTPUT_TOKENS` after an unset request truncated on a low server default.
+    Pinned(u32),
+    /// Provider rejected `MAX_OUTPUT_TOKENS` with HTTP 400; stay unset and split on truncation.
+    UnsetOnly,
+}
+
+impl MaxTokensPolicy {
+    fn initial_max_tokens(self) -> Option<u32> {
+        match self {
+            Self::Default | Self::UnsetOnly => None,
+            Self::Pinned(tokens) => Some(tokens),
+        }
+    }
 }
 
 struct UnitRequest<'a> {
@@ -129,7 +154,8 @@ fn execute(inner: &MeetingNotesInner, ticket: &JobTicket) -> Result<(), RunOutco
         run.stage = Some(RunStage::Cleaning);
         run.state = AnalysisState::Cleaning;
     })?;
-    let cleaned = run_clean_stage(inner, ticket, &snapshot)?;
+    let mut max_tokens_policy = MaxTokensPolicy::Default;
+    let cleaned = run_clean_stage(inner, ticket, &snapshot, &mut max_tokens_policy)?;
     commit(inner, ticket, CommitKind::Live, |document| {
         let Some(run) = document.current_run.as_mut() else {
             return;
@@ -137,7 +163,7 @@ fn execute(inner: &MeetingNotesInner, ticket: &JobTicket) -> Result<(), RunOutco
         run.stage = Some(RunStage::Summarizing);
         run.state = AnalysisState::Summarizing;
     })?;
-    let summary = run_summary_stage(inner, ticket, &snapshot, &cleaned)?;
+    let summary = run_summary_stage(inner, ticket, &snapshot, &cleaned, &mut max_tokens_policy)?;
     let result = build_result(&snapshot, run, cleaned, summary);
     commit(inner, ticket, CommitKind::Live, move |document| {
         document.last_successful_result = Some(result);
@@ -154,6 +180,7 @@ fn run_clean_stage(
     inner: &MeetingNotesInner,
     ticket: &JobTicket,
     snapshot: &InputSnapshot,
+    max_tokens_policy: &mut MaxTokensPolicy,
 ) -> Result<CleanResult, RunOutcome> {
     let chunks = plan_clean_chunks(snapshot)
         .map_err(|error| fail_stage(inner, ticket, &error, RunStage::Cleaning))?;
@@ -162,19 +189,13 @@ fn run_clean_stage(
         if clean_unit_committed(inner, ticket, index)? {
             continue;
         }
-        let user = clean_user_message(snapshot, &chunk.parts);
-        let requested = chunk.parts.clone();
-        let output = request_with_retry(
+        let output = execute_clean_parts(
             inner,
             ticket,
-            UnitRequest {
-                slot: UnitSlot::Clean(index),
-                snapshot,
-                stage: RunStage::Cleaning,
-                system: CLEAN_SYSTEM_PROMPT,
-                user: &user,
-            },
-            &|body| parse_clean_response(body, &requested),
+            snapshot,
+            index,
+            &chunk.parts,
+            max_tokens_policy,
         )?;
         let hash = unit_hash(&output);
         commit(inner, ticket, CommitKind::Live, move |document| {
@@ -190,11 +211,64 @@ fn run_clean_stage(
         .map_err(|error| fail_stage(inner, ticket, &error, RunStage::Cleaning))
 }
 
+/// Cleans one planned chunk; if the provider still truncates even after
+/// adaptive `max_tokens` handling, splits multi-part chunks into halves so the
+/// unit checkpoint completes without re-planning the whole run.
+fn execute_clean_parts(
+    inner: &MeetingNotesInner,
+    ticket: &JobTicket,
+    snapshot: &InputSnapshot,
+    index: usize,
+    parts: &[CleanedPart],
+    max_tokens_policy: &mut MaxTokensPolicy,
+) -> Result<CleanPartResult, RunOutcome> {
+    let user = clean_user_message(snapshot, parts);
+    let requested = parts.to_vec();
+    match request_with_retry_inner(
+        inner,
+        ticket,
+        UnitRequest {
+            slot: UnitSlot::Clean(index),
+            snapshot,
+            stage: RunStage::Cleaning,
+            system: CLEAN_SYSTEM_PROMPT,
+            user: &user,
+        },
+        &|body| parse_clean_response(body, &requested),
+        max_tokens_policy,
+        parts.len() > 1,
+    )? {
+        RetryOutcome::Done(output) => Ok(output),
+        RetryOutcome::SplitRequired => {
+            let mid = parts.len() / 2;
+            let mut left = execute_clean_parts(
+                inner,
+                ticket,
+                snapshot,
+                index,
+                &parts[..mid],
+                max_tokens_policy,
+            )?;
+            let right = execute_clean_parts(
+                inner,
+                ticket,
+                snapshot,
+                index,
+                &parts[mid..],
+                max_tokens_policy,
+            )?;
+            left.parts.extend(right.parts);
+            Ok(left)
+        }
+    }
+}
+
 fn run_summary_stage(
     inner: &MeetingNotesInner,
     ticket: &JobTicket,
     snapshot: &InputSnapshot,
     cleaned: &CleanResult,
+    max_tokens_policy: &mut MaxTokensPolicy,
 ) -> Result<MeetingSummary, RunOutcome> {
     let document = open(inner, ticket)?;
     let checkpoint = &current_run(&document)?.summary_checkpoint;
@@ -209,11 +283,19 @@ fn run_summary_stage(
     let mut candidates = if resumed {
         checkpoint.candidates.clone()
     } else {
-        run_first_pass(inner, ticket, snapshot, cleaned)?
+        run_first_pass(inner, ticket, snapshot, cleaned, max_tokens_policy)?
     };
     while candidates.len() > 1 {
         level += 1;
-        candidates = run_reduce_level(inner, ticket, snapshot, cleaned, level, candidates)?;
+        candidates = run_reduce_level(
+            inner,
+            ticket,
+            snapshot,
+            cleaned,
+            level,
+            candidates,
+            max_tokens_policy,
+        )?;
     }
     candidates.into_iter().next().ok_or_else(|| {
         fail_run(
@@ -235,6 +317,7 @@ fn run_first_pass(
     ticket: &JobTicket,
     snapshot: &InputSnapshot,
     cleaned: &CleanResult,
+    max_tokens_policy: &mut MaxTokensPolicy,
 ) -> Result<Vec<MeetingSummary>, RunOutcome> {
     let plan = plan_summary(snapshot, cleaned)
         .map_err(|error| fail_stage(inner, ticket, &error, RunStage::Summarizing))?;
@@ -290,6 +373,7 @@ fn run_first_pass(
                 user: &user,
             },
             &|body| parse_summary_response(body, cleaned, &snapshot.context),
+            max_tokens_policy,
         )?;
         commit_summary_unit(inner, ticket, index, parsed.clone())?;
         outputs.push(parsed);
@@ -304,6 +388,7 @@ fn run_reduce_level(
     cleaned: &CleanResult,
     level: u32,
     inputs: Vec<MeetingSummary>,
+    max_tokens_policy: &mut MaxTokensPolicy,
 ) -> Result<Vec<MeetingSummary>, RunOutcome> {
     let groups = plan_reduce_groups(snapshot, &inputs)
         .map_err(|error| fail_stage(inner, ticket, &error, RunStage::Summarizing))?;
@@ -355,6 +440,7 @@ fn run_reduce_level(
                     user: &user,
                 },
                 &|body| parse_summary_response(body, cleaned, &snapshot.context),
+                max_tokens_policy,
             )?;
             merge_summary_candidates(std::slice::from_ref(&parsed))
         };
@@ -371,10 +457,34 @@ fn request_with_retry<T>(
     ticket: &JobTicket,
     request: UnitRequest<'_>,
     parse: &dyn Fn(&str) -> Result<T, MeetingNotesError>,
+    max_tokens_policy: &mut MaxTokensPolicy,
 ) -> Result<T, RunOutcome> {
+    match request_with_retry_inner(inner, ticket, request, parse, max_tokens_policy, false)? {
+        RetryOutcome::Done(value) => Ok(value),
+        RetryOutcome::SplitRequired => unreachable!("split is only requested when allowed"),
+    }
+}
+
+/// Leaves `max_tokens` unset by default so thinking-by-default models (which
+/// count reasoning tokens against `max_tokens`) keep their provider ceiling,
+/// and escalates once to `MAX_OUTPUT_TOKENS` if an unset request truncates
+/// against a low server default (e.g. 512 tokens). If the escalated value is
+/// rejected with HTTP 400 (exceeding a provider cap), backs off before treating
+/// it as an invalid endpoint so clean chunks can split cleanly while ordinary
+/// HTTP 400 responses still fail immediately.
+fn request_with_retry_inner<T>(
+    inner: &MeetingNotesInner,
+    ticket: &JobTicket,
+    request: UnitRequest<'_>,
+    parse: &dyn Fn(&str) -> Result<T, MeetingNotesError>,
+    max_tokens_policy: &mut MaxTokensPolicy,
+    allow_split_on_truncation: bool,
+) -> Result<RetryOutcome<T>, RunOutcome> {
     let provider = &request.snapshot.provider;
     let timeout = Duration::from_secs(u64::from(provider.request_timeout_seconds));
     let mut cause = (MeetingNotesErrorCode::ProviderResponseInvalid, None);
+    let mut max_tokens = max_tokens_policy.initial_max_tokens();
+    let mut escalated_from_none = false;
     for attempt in 1..=MAX_ATTEMPTS {
         if let Some(delay) = attempt
             .checked_sub(2)
@@ -399,7 +509,7 @@ fn request_with_retry<T>(
         let answer = inner.chat.complete(ChatRequest {
             api_key: ticket.api_key.as_ref(),
             endpoint: &provider.endpoint,
-            max_tokens: Some(MAX_OUTPUT_TOKENS),
+            max_tokens,
             messages: chat_messages(request.system, request.user),
             model: &provider.model,
             timeout,
@@ -412,12 +522,32 @@ fn request_with_retry<T>(
         }
         match answer {
             Ok(body) => match parse(&body) {
-                Ok(value) => return Ok(value),
+                Ok(value) => {
+                    if escalated_from_none {
+                        if let Some(pinned) = max_tokens {
+                            *max_tokens_policy = MaxTokensPolicy::Pinned(pinned);
+                        }
+                    }
+                    return Ok(RetryOutcome::Done(value));
+                }
                 Err(error) => cause = (error.code(), None),
             },
             Err(error) => {
                 let code = chat_error_code(&error);
                 let status = error.http_status().map(|status| status.as_u16());
+                if max_tokens.is_some()
+                    && matches!(error, ChatError::UnexpectedStatus(_))
+                    && status == Some(400)
+                {
+                    let already_truncated_unset = escalated_from_none;
+                    *max_tokens_policy = MaxTokensPolicy::UnsetOnly;
+                    max_tokens = None;
+                    escalated_from_none = false;
+                    if already_truncated_unset && allow_split_on_truncation {
+                        return Ok(RetryOutcome::SplitRequired);
+                    }
+                    continue;
+                }
                 if !attempt_retryable(code) {
                     return Err(fail_unit(
                         inner,
@@ -425,6 +555,20 @@ fn request_with_retry<T>(
                         request.slot,
                         run_error(code, None, status, Some(request.stage)),
                     ));
+                }
+                if code == MeetingNotesErrorCode::ProviderOutputTruncated {
+                    if *max_tokens_policy == MaxTokensPolicy::Default
+                        && max_tokens.is_none()
+                        && !escalated_from_none
+                    {
+                        max_tokens = Some(MAX_OUTPUT_TOKENS);
+                        escalated_from_none = true;
+                        cause = (code, status);
+                        continue;
+                    }
+                    if allow_split_on_truncation {
+                        return Ok(RetryOutcome::SplitRequired);
+                    }
                 }
                 cause = (code, status);
             }

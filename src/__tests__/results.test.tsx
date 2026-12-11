@@ -61,6 +61,29 @@ describe("result rendering", () => {
     expect(props.retry).toHaveBeenCalledTimes(1);
   });
 
+  it("includes the underlying cause when retries are exhausted", () => {
+    renderDetail({
+      analysis: completeAnalysisView({
+        currentRun: runView({
+          error: runError({
+            causeCode: "PROVIDER_OUTPUT_TRUNCATED",
+            code: "RETRY_EXHAUSTED",
+            messageKey: "meetingNotesErrorRetryExhausted",
+            retryable: true,
+          }),
+          state: "failed",
+        }),
+        lastSuccessfulResult: null,
+      }),
+    });
+
+    expect(
+      screen.getByText(
+        `${t("meetingNotesErrorRetryExhausted")} ${t("meetingNotesErrorProviderOutputTruncated")}`,
+      ),
+    ).toBeTruthy();
+  });
+
   it("hides the retry button for a failure that cannot be retried", () => {
     renderDetail({ analysis: completeAnalysisView({ currentRun: runView({ error: runError({ code: "TRANSCRIPT_INVALID", messageKey: "meetingNotesErrorTranscriptInvalid", retryable: false }), state: "failed" }), lastSuccessfulResult: null }) });
 

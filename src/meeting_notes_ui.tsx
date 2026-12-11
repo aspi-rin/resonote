@@ -153,8 +153,21 @@ export function describeError(t: Translate, reason: unknown) {
   return localizedMessage(t, payload.messageKey, payload.params) ?? payload.code;
 }
 
+function errorCodeMessageKey(code: string) {
+  const pascal = code
+    .toLowerCase()
+    .split("_")
+    .filter(Boolean)
+    .map((part) => part[0].toUpperCase() + part.slice(1))
+    .join("");
+  return `meetingNotesError${pascal}`;
+}
+
 export function describeRunError(t: Translate, error: RunError) {
-  return localizedMessage(t, error.messageKey, {}) ?? error.code;
+  const primary = localizedMessage(t, error.messageKey, {}) ?? error.code;
+  if (error.code !== "RETRY_EXHAUSTED" || !error.causeCode) return primary;
+  const cause = localizedMessage(t, errorCodeMessageKey(error.causeCode), {}) ?? error.causeCode;
+  return cause === primary ? primary : `${primary} ${cause}`;
 }
 
 export function analysisStatusFromEvent(event: MeetingNotesStatusEvent): AnalysisStatus {

@@ -523,6 +523,32 @@ fn accepts_bare_json_and_a_single_json_fence() {
 }
 
 #[test]
+fn accepts_leading_think_block_before_json_and_rejects_unclosed_think() {
+    let requested = vec![part(1, 0, "我们先确认风险")];
+    let bare = parse_clean_response(VALID_CLEAN, &requested).unwrap();
+
+    let with_think = parse_clean_response(
+        &format!("<think>\ncheck segment 1\n</think>\n{VALID_CLEAN}"),
+        &requested,
+    )
+    .unwrap();
+    let with_think_fence = parse_clean_response(
+        &format!("<think>reasoning</think>\n```json\n{VALID_CLEAN}\n```"),
+        &requested,
+    )
+    .unwrap();
+
+    assert_eq!(with_think, bare);
+    assert_eq!(with_think_fence, bare);
+    assert_eq!(
+        parse_clean_response(&format!("<think>unclosed\n{VALID_CLEAN}"), &requested)
+            .unwrap_err()
+            .code(),
+        MeetingNotesErrorCode::CleanOutputInvalid
+    );
+}
+
+#[test]
 fn rejects_prose_or_extra_fences_around_the_clean_payload() {
     let requested = vec![part(1, 0, "我们先确认风险")];
 
