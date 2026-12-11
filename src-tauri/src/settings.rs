@@ -495,7 +495,7 @@ impl AppSettings {
             &self.translation.api_key,
             &self.translation.api_key_endpoint,
         )?;
-        if self.translation.model.trim().is_empty() {
+        if self.translation.enabled && self.translation.model.trim().is_empty() {
             return Err(SettingsError::Validation(
                 "translation model cannot be empty".to_owned(),
             ));
@@ -601,6 +601,33 @@ impl SettingsStore {
     ) -> Result<AppSettings, SettingsError> {
         let merged = self.snapshot().merge(settings, secrets);
         merged.validate()?;
+        Ok(merged)
+    }
+
+    /// The candidate configuration model discovery runs against: validates only
+    /// the target provider's endpoint and bound key, so clearing a model (e.g.
+    /// after picking oMLX) never blocks fetching available models.
+    pub fn merge_for_discovery(
+        &self,
+        provider: ProviderKind,
+        settings: AppSettingsWithoutSecrets,
+        secrets: SettingsSecretUpdates,
+    ) -> Result<AppSettings, SettingsError> {
+        let merged = self.snapshot().merge(settings, secrets);
+        match provider {
+            ProviderKind::MeetingNotes => validate_provider(
+                "meetingNotes",
+                &merged.meeting_notes.endpoint,
+                &merged.meeting_notes.api_key,
+                &merged.meeting_notes.api_key_endpoint,
+            )?,
+            ProviderKind::Translation => validate_provider(
+                "translation",
+                &merged.translation.endpoint,
+                &merged.translation.api_key,
+                &merged.translation.api_key_endpoint,
+            )?,
+        }
         Ok(merged)
     }
 

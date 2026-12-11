@@ -14,11 +14,13 @@
       {
         "label": "main",
         "title": "Resonote",
-        "width": 420,
+        "width": 380,
         "height": 620,
         "minWidth": 380,
+        "maxWidth": 380,
         "minHeight": 520,
         "resizable": true,
+        "maximizable": false,
         "transparent": false,
         "decorations": true
       }

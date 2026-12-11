@@ -273,6 +273,7 @@ fn parse_model_ids(body: &str) -> Result<Vec<String>, ChatError> {
     #[derive(Deserialize)]
     struct ModelEntry {
         id: Option<String>,
+        model_type: Option<String>,
     }
 
     let parsed: ModelsResponse =
@@ -280,6 +281,12 @@ fn parse_model_ids(body: &str) -> Result<Vec<String>, ChatError> {
     let mut ids = parsed
         .data
         .into_iter()
+        .filter(|entry| {
+            !matches!(
+                entry.model_type.as_deref(),
+                Some("audio_stt" | "audio_tts" | "embedding" | "reranker")
+            )
+        })
         .filter_map(|entry| entry.id)
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty())
