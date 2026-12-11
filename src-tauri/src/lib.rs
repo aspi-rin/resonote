@@ -37,7 +37,7 @@ use meeting_notes_document::{
     MeetingNotesError, MeetingNotesErrorPayload, OutputLanguage, SessionAnalysisView,
     VersionedMeetingContext,
 };
-use models::{ModelCatalogEntry, ModelDownloadStatus, ModelManager};
+use models::{DEFAULT_MODEL_ID, ModelDownloadStatus, ModelManager};
 use openai_compatible::ReqwestChatClient;
 use provider_check::TestProviderRequest;
 use recording::{RecordingService, RecordingStatus};
@@ -287,8 +287,11 @@ fn get_recording_status(state: tauri::State<'_, RecordingService>) -> RecordingS
 }
 
 #[tauri::command]
-fn list_transcription_models() -> Vec<ModelCatalogEntry> {
-    models::model_catalog()
+async fn list_transcription_models(endpoint: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || asr::list_transcription_models(&endpoint))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -343,18 +346,18 @@ async fn set_recording_languages(
 #[tauri::command]
 fn get_model_status(
     state: tauri::State<'_, Arc<ModelManager>>,
-    model_id: String,
 ) -> Result<ModelDownloadStatus, String> {
-    state.status(&model_id).map_err(|error| error.to_string())
+    state
+        .status(DEFAULT_MODEL_ID)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 async fn install_model(
     state: tauri::State<'_, Arc<ModelManager>>,
-    model_id: String,
 ) -> Result<ModelDownloadStatus, String> {
     let manager = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manager.install(&model_id))
+    tauri::async_runtime::spawn_blocking(move || manager.install(DEFAULT_MODEL_ID))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())

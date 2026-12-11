@@ -588,3 +588,42 @@ describe("insecure endpoint", () => {
     expect(savedPayload().secrets.translationApiKey).toEqual({ action: "clear" });
   });
 });
+
+describe("oMLX transcription model discovery", () => {
+  it("preserves an available selection and lets the user replace a removed ID", async () => {
+    const selected = "studio/original";
+    scriptAppDefaults({ settings: appSettings((s) => { s.transcription.modelId = selected; }) });
+    let ids = ["other", selected];
+    script("list_transcription_models", () => ids);
+    await renderApp(t);
+    openTab(t, "settings");
+    const section = within(settingsSection(t("asr")));
+    const select = section.getByLabelText(t("transcriptionModel")) as HTMLSelectElement;
+    await waitFor(() => expect(select.disabled).toBe(false));
+    expect(select.value).toBe(selected);
+    expect(callsOf("save_settings")).toHaveLength(0);
+    ids = ["studio/renamed"];
+    fireEvent.click(section.getByRole("button", { name: t("refresh") }));
+    await section.findByText(t("asrSelectionMissing"));
+    fireEvent.change(select, { target: { value: ids[0] } });
+    await waitFor(() => expect(savedPayload().settings.transcription.modelId).toBe(ids[0]), { timeout: 2500 });
+  });
+
+  it("ignores a late catalog from a previous address and reports an offline service", async () => {
+    scriptAppDefaults();
+    let finish!: (ids: string[]) => void;
+    script("list_transcription_models", ({ endpoint }) => {
+      if (endpoint === "http://localhost:9998/v1") throw Error("offline");
+      return new Promise<string[]>((resolve) => { finish = resolve; });
+    });
+    await renderApp(t);
+    openTab(t, "settings");
+    const section = within(settingsSection(t("asr")));
+    await waitFor(() => expect(typeof finish).toBe("function"));
+    typeInto(section.getByLabelText(t("transcriptionEndpoint")), "http://localhost:9998/v1");
+    await section.findByText(t("asrCatalogUnavailable"));
+    await act(async () => finish(["stale"]));
+    expect(section.queryByRole("option", { name: "stale" })).toBeNull();
+    expect((section.getByLabelText(t("transcriptionModel")) as HTMLSelectElement).disabled).toBe(true);
+  });
+});

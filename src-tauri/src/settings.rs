@@ -12,7 +12,7 @@ use thiserror::Error;
 
 use crate::{
     asr::audio_transcriptions_url,
-    models::{DEFAULT_MODEL_ID, is_supported_model},
+    models::DEFAULT_MODEL_ID,
     openai_compatible::{allows_bearer_auth, chat_completions_url},
     vad::VadConfig,
 };
@@ -484,9 +484,9 @@ impl AppSettings {
                     .to_owned(),
             )
         })?;
-        if !is_supported_model(&self.transcription.model_id) {
+        if self.transcription.model_id.trim().is_empty() {
             return Err(SettingsError::Validation(
-                "transcription modelId is not supported".to_owned(),
+                "transcription modelId cannot be empty".to_owned(),
             ));
         }
         validate_provider(
@@ -495,7 +495,7 @@ impl AppSettings {
             &self.translation.api_key,
             &self.translation.api_key_endpoint,
         )?;
-        if self.translation.model.trim().is_empty() {
+        if self.translation.enabled && self.translation.model.trim().is_empty() {
             return Err(SettingsError::Validation(
                 "translation model cannot be empty".to_owned(),
             ));
@@ -554,11 +554,7 @@ pub struct SettingsStore {
 
 impl SettingsStore {
     pub fn open(path: PathBuf) -> Result<Self, SettingsError> {
-        let mut current = load_settings(&path)?;
-        if !is_supported_model(&current.transcription.model_id) {
-            current.transcription.model_id = DEFAULT_MODEL_ID.to_owned();
-            save_settings_atomic(&path, &current)?;
-        }
+        let current = load_settings(&path)?;
         current.validate()?;
         Ok(Self {
             current: Arc::new(RwLock::new(current)),
@@ -605,6 +601,33 @@ impl SettingsStore {
     ) -> Result<AppSettings, SettingsError> {
         let merged = self.snapshot().merge(settings, secrets);
         merged.validate()?;
+        Ok(merged)
+    }
+
+    /// The candidate configuration model discovery runs against: validates only
+    /// the target provider's endpoint and bound key, so clearing a model (e.g.
+    /// after picking oMLX) never blocks fetching available models.
+    pub fn merge_for_discovery(
+        &self,
+        provider: ProviderKind,
+        settings: AppSettingsWithoutSecrets,
+        secrets: SettingsSecretUpdates,
+    ) -> Result<AppSettings, SettingsError> {
+        let merged = self.snapshot().merge(settings, secrets);
+        match provider {
+            ProviderKind::MeetingNotes => validate_provider(
+                "meetingNotes",
+                &merged.meeting_notes.endpoint,
+                &merged.meeting_notes.api_key,
+                &merged.meeting_notes.api_key_endpoint,
+            )?,
+            ProviderKind::Translation => validate_provider(
+                "translation",
+                &merged.translation.endpoint,
+                &merged.translation.api_key,
+                &merged.translation.api_key_endpoint,
+            )?,
+        }
         Ok(merged)
     }
 
@@ -777,7 +800,14 @@ fn load_settings(path: &Path) -> Result<AppSettings, SettingsError> {
         return Ok(AppSettings::default());
     }
     let bytes = fs::read(path)?;
-    Ok(serde_json::from_slice(&bytes)?)
+    let stored: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let pre_omlx = stored.pointer("/transcription/endpoint").is_none();
+    let mut settings: AppSettings = serde_json::from_value(stored)?;
+    if pre_omlx && settings.transcription.model_id != DEFAULT_MODEL_ID {
+        settings.transcription.model_id = DEFAULT_MODEL_ID.to_owned();
+        save_settings_atomic(path, &settings)?;
+    }
+    Ok(settings)
 }
 
 fn save_settings_atomic(path: &Path, settings: &AppSettings) -> Result<(), SettingsError> {
@@ -927,12 +957,30 @@ mod tests {
     }
 
     #[test]
+    fn preserves_a_selected_omlx_id_when_reopening_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let mut settings = AppSettings::default();
+        settings.transcription.model_id = "studio/renamed-asr".into();
+        save_settings_atomic(&path, &settings).unwrap();
+        assert_eq!(
+            SettingsStore::open(path).unwrap().snapshot().transcription,
+            settings.transcription
+        );
+    }
+
+    #[test]
     fn replaces_a_legacy_built_in_model_in_existing_settings() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
         let mut settings = AppSettings::default();
         settings.transcription.model_id = "qwen3-asr-0.6b-int8".to_owned();
-        save_settings_atomic(&path, &settings).unwrap();
+        let mut legacy = serde_json::to_value(settings).unwrap();
+        legacy["transcription"]
+            .as_object_mut()
+            .unwrap()
+            .remove("endpoint");
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
 
         let store = SettingsStore::open(path).unwrap();
 

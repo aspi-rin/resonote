@@ -2,15 +2,17 @@
 
 Resonote is a local audio recorder and transcription app for macOS 13+, built with Tauri, Silero VAD, and a local [oMLX](https://github.com/jundot/omlx) speech service.
 
+![Resonote — Record, History, and Settings](assets/preview.png)
+
 ## Key Features
 
 - **Local Recording**: Captures system-default microphone audio, system audio, or a mix of both, with live source switching during recording.
-- **Local Transcription**: Resonote uses sherpa-onnx to run the Silero voice activity detector. It saves speech segments as WAV files. For quiet recordings with sparse speech detection, it also queues windows of up to 10.24 seconds. A loopback-only oMLX endpoint transcribes every selected segment with Qwen3-ASR 1.7B 8-bit.
-- **Local Translation**: Translates each completed sentence through a configurable OpenAI-compatible endpoint. The default is `http://127.0.0.1:8000/v1` with `Hy-MT2-1.8B`.
+- **Local Transcription**: Resonote uses sherpa-onnx to run the Silero voice activity detector. It saves speech segments as WAV files. For quiet recordings with sparse speech detection, it also queues windows of up to 10.24 seconds. A loopback-only oMLX endpoint transcribes every selected segment using the speech-to-text model selected from oMLX's advertised catalog (such as `Qwen3-ASR-1.7B-8bit`).
+- **Local Translation**: Translates each completed sentence through a configurable OpenAI-compatible endpoint (default `http://127.0.0.1:8000/v1` with `Hy-MT2-1.8B`), with on-demand model discovery that filters out non-chat oMLX models.
 - **Meeting Notes** (optional): Cleans up a finished transcript and writes a structured summary through its own OpenAI-compatible endpoint, guided by reusable global context and per-meeting background notes.
 - **Robust Storage**: Saves audio in streaming FLAC or recoverable WAV format, with auto-segmentation (1–1440 min) and auto-recovery after abnormal exits.
 - **Privacy First**: Zero telemetry. The ASR endpoint is restricted to localhost or a loopback address, so audio and recognition stay on the same machine.
-- **Mac desktop**: Light and dark themes, menu bar controls, and launch at login.
+- **Mac Desktop**: Memphis Design light and dark themes, a compact fixed-width (`380px`) vertically resizable window with an auto-following single-card live transcript, menu bar controls, and launch at login.
 
 ## Mac requirements
 
@@ -18,7 +20,7 @@ Resonote requires macOS 13 or later. Allow Microphone access to record your mic 
 
 ## Quick Start
 
-1. **Start oMLX**: Load `mlx-community/Qwen3-ASR-1.7B-8bit` and expose the OpenAI-compatible API on `http://127.0.0.1:8000/v1`. Resonote requests it with the oMLX model id `mlx-community--Qwen3-ASR-1.7B-8bit`.
+1. **Start oMLX**: Load a speech-to-text model in oMLX and enter its local API address in Settings (default `http://127.0.0.1:8000/v1`). Choose the transcription model from the IDs advertised by that service. If the model is renamed or removed, refresh the list and select its replacement.
 2. **Configure**: Open **Settings** to choose the output directory, audio format, oMLX endpoint, transcription model, and translation settings.
 3. **Prepare Voice Detection**: Download the pinned 644 KB Silero VAD asset from the **Transcription model** settings section.
 4. **Record**: Go to **Record** and click **Start**. The audio source can be switched while recording; real-time transcripts and translations appear in the live panel.

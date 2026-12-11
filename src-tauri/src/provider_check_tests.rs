@@ -208,6 +208,70 @@ fn lists_models_for_a_meeting_notes_provider_that_has_no_model_yet() {
 }
 
 #[test]
+fn lists_models_for_both_providers_when_translation_model_is_cleared_for_omlx() {
+    let (_directory, store) = store();
+    let lister = ScriptedModelLister::new(vec![
+        Ok(vec!["Hy-MT2-1.8B".to_owned(), "Qwen4-35B".to_owned()]),
+        Ok(vec!["Hy-MT2-1.8B".to_owned(), "Qwen4-35B".to_owned()]),
+    ]);
+    let mut settings = AppSettings::default();
+    settings.translation.endpoint = "http://127.0.0.1:8000/v1".to_owned();
+    settings.translation.model.clear();
+    settings.meeting_notes.endpoint = "http://127.0.0.1:8000/v1".to_owned();
+    settings.meeting_notes.model.clear();
+
+    let translation_models = list_provider_models(
+        &store,
+        &lister,
+        request(
+            &settings,
+            ProviderKind::Translation,
+            SettingsSecretUpdates::default(),
+        ),
+    )
+    .unwrap();
+    let notes_models = list_provider_models(
+        &store,
+        &lister,
+        request(
+            &settings,
+            ProviderKind::MeetingNotes,
+            SettingsSecretUpdates::default(),
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(translation_models, vec!["Hy-MT2-1.8B", "Qwen4-35B"]);
+    assert_eq!(notes_models, vec!["Hy-MT2-1.8B", "Qwen4-35B"]);
+    assert_eq!(lister.requests().len(), 2);
+}
+
+#[test]
+fn tests_meeting_notes_even_when_disabled_translation_has_no_model_yet() {
+    let (_directory, store) = store();
+    let chat = ScriptedChatClient::new(vec![Ok("OK".to_owned())]);
+    let mut settings = AppSettings::default();
+    settings.translation.enabled = false;
+    settings.translation.model.clear();
+    settings.meeting_notes.endpoint = "http://127.0.0.1:8000/v1".to_owned();
+    settings.meeting_notes.model = "Qwen4-35B".to_owned();
+
+    let view = test_provider(
+        &store,
+        &chat,
+        request(
+            &settings,
+            ProviderKind::MeetingNotes,
+            SettingsSecretUpdates::default(),
+        ),
+    )
+    .unwrap();
+
+    assert!(view.meeting_notes.provider.verified);
+    assert_eq!(chat.requests().len(), 1);
+}
+
+#[test]
 fn refuses_to_list_models_with_a_key_bound_to_a_plaintext_remote_endpoint() {
     let (_directory, store) = store();
     let lister = ScriptedModelLister::new(vec![Ok(Vec::new())]);

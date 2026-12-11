@@ -104,12 +104,6 @@ export interface ModelDownloadStatus {
   totalBytes: number;
 }
 
-export interface ModelCatalogEntry {
-  displayName: string;
-  id: string;
-  totalBytes: number;
-}
-
 export type TranscriptSegmentStatus = "pending" | "processing" | "complete" | "failed";
 export type TranscriptDocumentStatus = "pending" | "processing" | "complete" | "partial";
 

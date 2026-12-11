@@ -111,6 +111,50 @@ struct OmlxTranscriptionResponse {
     text: String,
 }
 
+/// oMLX lists ASR alongside chat, embedding and speech-synthesis models.
+pub fn list_transcription_models(endpoint: &str) -> Result<Vec<String>, AsrError> {
+    #[derive(Deserialize)]
+    struct Catalog {
+        data: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        id: String,
+        model_type: Option<String>,
+    }
+
+    let mut url = audio_transcriptions_url(endpoint)?;
+    let path = format!(
+        "{}/models",
+        url.path().trim_end_matches("/audio/transcriptions")
+    );
+    url.set_path(&path);
+    let response = Client::builder()
+        .redirect(redirect::Policy::none())
+        .timeout(CONNECT_TIMEOUT)
+        .build()
+        .map_err(|_| AsrError::RequestFailed)?
+        .get(url)
+        .send()
+        .map_err(classify_transport_error)?;
+    if !response.status().is_success() {
+        return Err(classify_status(response.status()));
+    }
+    let catalog: Catalog =
+        serde_json::from_slice(&read_body(response)?).map_err(|_| AsrError::InvalidResponse)?;
+    let mut ids: Vec<_> = catalog
+        .data
+        .into_iter()
+        .filter(|entry| {
+            entry.model_type.as_deref() == Some("audio_stt") && !entry.id.trim().is_empty()
+        })
+        .map(|entry| entry.id)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
+}
+
 pub fn audio_transcriptions_url(endpoint: &str) -> Result<Url, AsrError> {
     let mut url = Url::parse(endpoint.trim()).map_err(|_| AsrError::InvalidEndpoint)?;
     let host = url.host_str().ok_or(AsrError::InvalidEndpoint)?;
@@ -257,12 +301,23 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let audio = directory.path().join("speech.wav");
         std::fs::write(&audio, b"RIFF-test-audio").unwrap();
-        let recognizer = OmlxAsrRecognizer::load(
-            &endpoint,
-            "mlx-community--Qwen3-ASR-1.7B-8bit",
-            Some("Chinese"),
-        )
-        .unwrap();
+        let (catalog, list_request) = serve_once(
+            StatusCode::OK,
+            br#"{"data":[
+            {"id":"custom/renamed","model_type":"audio_stt"},
+            {"id":"qwen-asr-chat","model_type":"llm"},
+            {"id":"voice","model_type":"audio_tts"}
+        ]}"#,
+        );
+        let ids = list_transcription_models(&format!("{catalog}/audio/transcriptions")).unwrap();
+        assert_eq!(ids, ["custom/renamed"]);
+        assert!(
+            list_request
+                .recv()
+                .unwrap()
+                .contains("GET /v1/models HTTP/1.1")
+        );
+        let recognizer = OmlxAsrRecognizer::load(&endpoint, &ids[0], Some("Chinese")).unwrap();
 
         let result = recognizer.transcribe_wav(&audio).unwrap();
         let request = request.recv().unwrap();
@@ -271,7 +326,7 @@ mod tests {
         assert_eq!(result.language, "Chinese");
         assert!(request.contains("POST /v1/audio/transcriptions HTTP/1.1"));
         assert!(request.contains("name=\"model\""));
-        assert!(request.contains("mlx-community--Qwen3-ASR-1.7B-8bit"));
+        assert!(request.contains("custom/renamed"));
         assert!(request.contains("name=\"language\""));
         assert!(request.contains("Chinese"));
         assert!(request.contains("name=\"file\"; filename=\"speech.wav\""));

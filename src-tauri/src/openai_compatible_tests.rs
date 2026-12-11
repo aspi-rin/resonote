@@ -407,6 +407,24 @@ fn dedupes_sorts_and_skips_unusable_model_ids() {
 }
 
 #[test]
+fn filters_non_chat_omlx_model_types_while_keeping_chat_and_untyped_models() {
+    let body = r#"{"data":[
+        {"id":"Hy-MT2-1.8B","model_type":"llm"},
+        {"id":"Qwen4-35B","model_type":"vlm"},
+        {"id":"deepseek-chat"},
+        {"id":"Qwen3-ASR-1.7B","model_type":"audio_stt"},
+        {"id":"Qwen3-TTS","model_type":"audio_tts"},
+        {"id":"bge-m3","model_type":"embedding"},
+        {"id":"bge-reranker","model_type":"reranker"}
+    ]}"#;
+
+    assert_eq!(
+        parse_model_ids(body).unwrap(),
+        vec!["Hy-MT2-1.8B", "Qwen4-35B", "deepseek-chat"]
+    );
+}
+
+#[test]
 fn rejects_unusable_models_payloads() {
     for body in [
         "",

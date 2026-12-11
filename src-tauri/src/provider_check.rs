@@ -75,7 +75,7 @@ pub fn list_provider_models(
 ) -> Result<Vec<String>, MeetingNotesError> {
     let provider = request.provider;
     let merged = store
-        .merge_for_test(request.settings, request.secrets)
+        .merge_for_discovery(provider, request.settings, request.secrets)
         .map_err(settings_error)?;
     let credentials = credentials_for(&merged, provider);
     lister
@@ -105,11 +105,19 @@ fn probe_for(
                 timeout: Duration::from_secs(u64::from(notes.request_timeout_seconds)),
             })
         }
-        ProviderKind::Translation => Ok(ProviderProbe {
-            credentials,
-            model: settings.translation.model.trim().to_owned(),
-            timeout: TRANSLATION_TIMEOUT,
-        }),
+        ProviderKind::Translation => {
+            let model = settings.translation.model.trim();
+            if model.is_empty() {
+                return Err(MeetingNotesError::new(
+                    MeetingNotesErrorCode::MeetingNotesNotConfigured,
+                ));
+            }
+            Ok(ProviderProbe {
+                credentials,
+                model: model.to_owned(),
+                timeout: TRANSLATION_TIMEOUT,
+            })
+        }
     }
 }
 

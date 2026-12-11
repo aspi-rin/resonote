@@ -125,7 +125,8 @@ impl TranscriptionService {
         let path = session_dir.join(DOCUMENT_NAME);
         let mut document = if path.exists() {
             let mut document = load_document(&path)?;
-            if !is_supported_model(&document.model_id) {
+            if document.schema_version == 1 && !is_supported_model(&document.model_id) {
+                document.schema_version = 2;
                 document.endpoint = settings.endpoint.clone();
                 document.model_id = settings.model_id.clone();
                 document.threads = settings.threads;
@@ -139,7 +140,7 @@ impl TranscriptionService {
                 endpoint: settings.endpoint.clone(),
                 forced_language: settings.language.clone(),
                 model_id: settings.model_id.clone(),
-                schema_version: 1,
+                schema_version: 2,
                 segments: Vec::new(),
                 session_id: session_id.to_owned(),
                 status: TranscriptDocumentStatus::Pending,
@@ -246,7 +247,8 @@ impl TranscriptionService {
                 }
             }
             if document.segments.iter().any(is_retryable) {
-                if !is_supported_model(&document.model_id) {
+                if document.schema_version == 1 && !is_supported_model(&document.model_id) {
+                    document.schema_version = 2;
                     document.endpoint = crate::settings::DEFAULT_OMLX_ENDPOINT.to_owned();
                     document.model_id = DEFAULT_MODEL_ID.to_owned();
                     changed = true;
@@ -388,7 +390,7 @@ fn process_session(
         return Ok(false);
     };
 
-    match inner.manager.installed_vad_path(&document.model_id) {
+    match inner.manager.installed_vad_path() {
         Ok(_) => {}
         Err(ModelError::NotInstalled(_)) => {
             inner.publish(|status| {

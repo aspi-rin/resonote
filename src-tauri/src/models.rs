@@ -165,10 +165,11 @@ impl ModelManager {
         self.install_package(&spec)
     }
 
-    pub fn installed_vad_path(&self, model_id: &str) -> Result<PathBuf, ModelError> {
-        let spec = model_spec(model_id)?;
+    pub fn installed_vad_path(&self) -> Result<PathBuf, ModelError> {
+        // The Silero package keeps its historical cache key across oMLX model changes.
+        let spec = model_spec(DEFAULT_MODEL_ID)?;
         if self.read_valid_marker(&spec)?.is_none() {
-            return Err(ModelError::NotInstalled(model_id.to_owned()));
+            return Err(ModelError::NotInstalled(spec.id));
         }
         Ok(self.package_dir(&spec).join("silero_vad.onnx"))
     }
