@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { format, type TranslationKey, type translator } from "./i18n";
-import { Icon, isTauri, NumberField, SelectField, SettingsSection, TextField, formatClock, formatDuration } from "./ui";
+import { Icon, isTauri, NumberField, SelectField, SettingsSection, TextField, formatClock } from "./ui";
 import {
   EMPTY_GLOBAL_CONTEXT,
   EMPTY_MEETING_CONTEXT,
@@ -521,9 +521,9 @@ export function ContextTextArea({ label, onChange, placeholder = "", value }: { 
 
 function RowActions<T>({ index, onChange, t, values }: { index: number; onChange: (values: T[]) => void; t: Translate; values: T[] }) {
   return <div class="row-actions">
-    <button class="row-button" disabled={index === 0} title={t("listMoveUp")} type="button" onClick={() => onChange(moveAt(values, index, -1))}>↑</button>
-    <button class="row-button" disabled={index === values.length - 1} title={t("listMoveDown")} type="button" onClick={() => onChange(moveAt(values, index, 1))}>↓</button>
-    <button class="row-button remove" title={t("listRemove")} type="button" onClick={() => onChange(removeAt(values, index))}>×</button>
+    <button aria-label={t("listMoveUp")} class="row-button" disabled={index === 0} title={t("listMoveUp")} type="button" onClick={() => onChange(moveAt(values, index, -1))}>↑</button>
+    <button aria-label={t("listMoveDown")} class="row-button" disabled={index === values.length - 1} title={t("listMoveDown")} type="button" onClick={() => onChange(moveAt(values, index, 1))}>↓</button>
+    <button aria-label={t("listRemove")} class="row-button remove" title={t("listRemove")} type="button" onClick={() => onChange(removeAt(values, index))}>×</button>
   </div>;
 }
 
@@ -691,7 +691,7 @@ export function CleanedPanel({ copied, copy, highlight, segments, t }: { copied:
 function RawTranscriptPanel({ segments, t }: { segments: TranscriptSegment[]; t: Translate }) {
   if (segments.length === 0) return <p class="context-empty">{t("noTranscript")}</p>;
   return <ol class="transcript-list">{segments.filter((segment) => segment.status !== "complete" || hasSpokenContent(segment.text)).map((segment) => <li class={`transcript-row ${segment.status}`} key={segment.id}>
-    <time>{formatDuration(segment.startMs)}</time>
+    <time>{formatClock(segment.startMs)}</time>
     <div class="transcript-copy"><span class="transcript-source">{segment.status === "complete" ? segment.text.trim() : segment.status === "failed" ? t("transcriptFailed") : `${t("transcribing")}…`}</span></div>
   </li>)}</ol>;
 }
