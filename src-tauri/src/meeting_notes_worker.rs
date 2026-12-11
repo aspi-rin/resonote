@@ -535,14 +535,15 @@ fn request_with_retry_inner<T>(
             Err(error) => {
                 let code = chat_error_code(&error);
                 let status = error.http_status().map(|status| status.as_u16());
-                if escalated_from_none
+                if max_tokens.is_some()
                     && matches!(error, ChatError::UnexpectedStatus(_))
                     && status == Some(400)
                 {
+                    let already_truncated_unset = escalated_from_none;
                     *max_tokens_policy = MaxTokensPolicy::UnsetOnly;
                     max_tokens = None;
                     escalated_from_none = false;
-                    if allow_split_on_truncation {
+                    if already_truncated_unset && allow_split_on_truncation {
                         return Ok(RetryOutcome::SplitRequired);
                     }
                     continue;

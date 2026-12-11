@@ -78,8 +78,11 @@ struct FakeProvider {
     gate: Mutex<Option<(usize, crossbeam_channel::Receiver<()>)>>,
     max_clean_parts: Option<usize>,
     reject_max_tokens_over: Option<u32>,
+    reject_summary_all: bool,
+    reject_summary_max_tokens: bool,
     requests: Mutex<Vec<RecordedChatRequest>>,
     summary_padding: usize,
+    truncate_clean_when_max_tokens_none: bool,
     truncate_when_max_tokens_none: bool,
 }
 
@@ -182,18 +185,33 @@ impl ChatCompletionPort for FakeProvider {
                 ));
             }
         }
-        if self.truncate_when_max_tokens_none && request.max_tokens.is_none() {
+        let parsed_user = serde_json::from_str::<Value>(request.messages[1].content).ok();
+        let is_clean = parsed_user
+            .as_ref()
+            .and_then(|user| user.get("parts"))
+            .is_some();
+        if !is_clean
+            && (self.reject_summary_all
+                || (self.reject_summary_max_tokens && request.max_tokens.is_some()))
+        {
+            return Err(ChatError::UnexpectedStatus(
+                reqwest::StatusCode::BAD_REQUEST,
+            ));
+        }
+        if (self.truncate_when_max_tokens_none
+            || (self.truncate_clean_when_max_tokens_none && is_clean))
+            && request.max_tokens.is_none()
+        {
             return Err(ChatError::OutputTruncated);
         }
         if let Some(limit) = self.max_clean_parts {
-            if let Ok(user) = serde_json::from_str::<Value>(request.messages[1].content) {
-                if user
-                    .get("parts")
-                    .and_then(Value::as_array)
-                    .is_some_and(|parts| parts.len() > limit)
-                {
-                    return Err(ChatError::OutputTruncated);
-                }
+            if parsed_user
+                .as_ref()
+                .and_then(|user| user.get("parts"))
+                .and_then(Value::as_array)
+                .is_some_and(|parts| parts.len() > limit)
+            {
+                return Err(ChatError::OutputTruncated);
             }
         }
         Ok(answer(
@@ -1460,6 +1478,80 @@ fn fails_immediately_on_ordinary_http_400_without_retrying_or_splitting() {
     assert_eq!(error.http_status, Some(400));
     assert!(!error.retryable);
     assert_eq!(provider.count(), 1);
+}
+
+#[test]
+fn drops_pinned_max_tokens_when_summary_request_receives_http_400() {
+    let fixture = setup(Setup::default());
+    let provider = Arc::new(FakeProvider {
+        reject_summary_max_tokens: true,
+        truncate_clean_when_max_tokens_none: true,
+        ..FakeProvider::default()
+    });
+    let service = fixture.service_using(
+        fixture.lifecycle.clone(),
+        provider.clone(),
+        Arc::new(|_| {}),
+    );
+
+    fixture.generate(&service, GenerateMode::Ensure).unwrap();
+    let run = fixture.wait_for(AnalysisState::Complete);
+
+    assert_eq!(run.state, AnalysisState::Complete);
+    let result = fixture
+        .document()
+        .last_successful_result
+        .expect("summary succeeded after dropping pinned max_tokens on HTTP 400");
+    assert_eq!(result.summary.title, "release sync");
+    let summary_max_tokens: Vec<Option<u32>> = provider
+        .requests()
+        .iter()
+        .filter(|request| {
+            serde_json::from_str::<Value>(&request.messages[1].1)
+                .ok()
+                .and_then(|user| user.get("parts").cloned())
+                .is_none()
+        })
+        .map(|request| request.max_tokens)
+        .collect();
+    assert_eq!(summary_max_tokens, vec![Some(MAX_OUTPUT_TOKENS), None]);
+}
+
+#[test]
+fn fails_if_summary_still_returns_http_400_after_dropping_pinned_max_tokens() {
+    let fixture = setup(Setup::default());
+    let provider = Arc::new(FakeProvider {
+        reject_summary_all: true,
+        truncate_clean_when_max_tokens_none: true,
+        ..FakeProvider::default()
+    });
+    let service = fixture.service_using(
+        fixture.lifecycle.clone(),
+        provider.clone(),
+        Arc::new(|_| {}),
+    );
+
+    fixture.generate(&service, GenerateMode::Ensure).unwrap();
+    let run = fixture.wait_for(AnalysisState::Failed);
+
+    let error = run
+        .error
+        .expect("summary still failing with HTTP 400 after dropping max_tokens should fail");
+    assert_eq!(error.code, MeetingNotesErrorCode::InvalidEndpoint);
+    assert_eq!(error.http_status, Some(400));
+    assert!(!error.retryable);
+    let summary_max_tokens: Vec<Option<u32>> = provider
+        .requests()
+        .iter()
+        .filter(|request| {
+            serde_json::from_str::<Value>(&request.messages[1].1)
+                .ok()
+                .and_then(|user| user.get("parts").cloned())
+                .is_none()
+        })
+        .map(|request| request.max_tokens)
+        .collect();
+    assert_eq!(summary_max_tokens, vec![Some(MAX_OUTPUT_TOKENS), None]);
 }
 
 #[test]
