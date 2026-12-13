@@ -867,8 +867,8 @@ h1, h2, h3 {
 .toggle-row input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .toggle-row i {
   position: relative;
-  width: 40px;
-  height: 22px;
+  width: 42px;
+  height: 24px;
   flex: 0 0 auto;
   border: 2px solid var(--memphis-border);
   border-radius: 999px;
@@ -876,19 +876,21 @@ h1, h2, h3 {
   transition: background-color 140ms ease;
 }
 .toggle-row i::after {
+  box-sizing: border-box;
   position: absolute;
-  top: 2px;
+  top: 50%;
   left: 2px;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border: 1.5px solid #111111;
   border-radius: 50%;
   background: #FFFFFF;
   content: "";
+  transform: translateY(-50%);
   transition: transform 140ms ease;
 }
 .toggle-row input:checked + i { background: var(--memphis-aqua); }
-.toggle-row input:checked + i::after { transform: translateX(18px); background: var(--memphis-yellow); }
+.toggle-row input:checked + i::after { transform: translate(18px, -50%); background: var(--memphis-yellow); }
 
 .range-field { display: grid; gap: 8px; min-width: 0; }
 .range-field > span { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12px; }

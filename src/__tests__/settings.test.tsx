@@ -717,4 +717,46 @@ describe("official cloud providers", () => {
     expect(fetchedPayload().secrets.translationApiKey).toEqual({ action: "clear" });
     expect(fetchedPayload().settings.translation.endpoint).toBe("https://api.anthropic.com/v1");
   });
+
+  it("keeps translation model and provider settings editable when auto-translation is off", async () => {
+    scriptAppDefaults({
+      settings: appSettings((next) => {
+        next.translation.enabled = false;
+      }),
+    });
+    await renderApp(t);
+    openTab(t, "settings");
+    freezeClock();
+
+    const section = settingsSection(t("translation"));
+    expect((within(section).getByLabelText(t("translationLanguage")) as HTMLSelectElement).disabled).toBe(false);
+    expect(presetSelect(section).disabled).toBe(false);
+    expect(labelled(section, t("translationEndpoint")).disabled).toBe(false);
+    expect(labelled(section, t("translationModel")).disabled).toBe(false);
+    expect(fetchButton(section).disabled).toBe(false);
+    expect(apiKeyInput(section).disabled).toBe(false);
+
+    fireEvent.change(within(section).getByLabelText(t("translationLanguage")), { target: { value: "English" } });
+    fireEvent.change(presetSelect(section), { target: { value: "openai" } });
+    typeInto(labelled(section, t("translationModel")), "gpt-6.2-sol");
+    await runDebounce();
+
+    expect(savedPayload().settings.translation).toMatchObject({
+      enabled: false,
+      endpoint: "https://api.openai.com/v1",
+      model: "gpt-6.2-sol",
+      targetLanguage: "English",
+    });
+  });
+
+  it("does not show a Fish Audio badge in the live transcript header", async () => {
+    scriptAppDefaults({
+      settings: appSettings((next) => {
+        next.transcription.fishEnabled = true;
+      }),
+    });
+    await renderApp(t);
+
+    expect(document.querySelector(".transcription-badge")).toBeNull();
+  });
 });
