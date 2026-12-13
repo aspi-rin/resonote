@@ -1354,3 +1354,12 @@ h1, h2, h3 {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }
 }
+
+.fish-info, .fish-draft {
+  margin: 8px 0;
+  line-height: 1.55;
+  opacity: .76;
+  overflow-wrap: anywhere;
+}
+.fish-info { font-size: 12px; }
+.fish-draft { padding: 0 14px; white-space: pre-wrap; }

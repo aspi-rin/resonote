@@ -75,8 +75,8 @@ pub fn chat_messages<'a>(system: &'a str, user: &'a str) -> Vec<ChatMessage<'a>>
 
 /// Meters the exact request body the transport sends, counted in Unicode
 /// scalars.
-pub fn measure_request(model: &str, messages: &[ChatMessage<'_>]) -> usize {
-    request_body(model, messages, Some(MAX_OUTPUT_TOKENS))
+pub fn measure_request(endpoint: &str, model: &str, messages: &[ChatMessage<'_>]) -> usize {
+    request_body(endpoint, model, messages, Some(MAX_OUTPUT_TOKENS))
         .chars()
         .count()
 }
@@ -213,6 +213,7 @@ fn measure_clean_output(parts: &[CleanedPart]) -> usize {
 fn measure_clean(snapshot: &InputSnapshot, parts: &[CleanedPart]) -> usize {
     let user = clean_user_message(snapshot, parts);
     measure_request(
+        &snapshot.provider.endpoint,
         &snapshot.provider.model,
         &chat_messages(CLEAN_SYSTEM_PROMPT, &user),
     )
@@ -225,13 +226,21 @@ fn measure_summary(
 ) -> usize {
     let system = summary_system_prompt(scope);
     let user = summary_user_message(snapshot, segments);
-    measure_request(&snapshot.provider.model, &chat_messages(&system, &user))
+    measure_request(
+        &snapshot.provider.endpoint,
+        &snapshot.provider.model,
+        &chat_messages(&system, &user),
+    )
 }
 
 fn measure_reduce(snapshot: &InputSnapshot, candidates: &[MeetingSummary]) -> usize {
     let system = summary_system_prompt(SummaryScope::Reduce);
     let user = reduce_user_message(snapshot, candidates);
-    measure_request(&snapshot.provider.model, &chat_messages(&system, &user))
+    measure_request(
+        &snapshot.provider.endpoint,
+        &snapshot.provider.model,
+        &chat_messages(&system, &user),
+    )
 }
 
 /// The system message and the effective context must leave room for real body

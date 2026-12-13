@@ -27,7 +27,7 @@ flowchart LR
   QUEUE --> ASR["Loopback oMLX\n/audio/transcriptions"]
   ASR --> QUEUE
   QUEUE --> TRANSLATE["Translation Queue\ntranslation.json"]
-  TRANSLATE --> LLM["OpenAI-compatible LLM\n/chat/completions"]
+  TRANSLATE --> LLM["Chat Completions or Claude Messages"]
   LLM --> TRANSLATE
   MIX -. "10 Hz Status" .-> UI
   QUEUE -. "Queue Events" .-> UI
@@ -75,7 +75,7 @@ Context is layered and lives in two different documents.
 - **Transcription Service (`resonote-transcription`)**: Scans the persistent queue and posts speech segments sequentially to the configured loopback oMLX endpoint.
 - **Translation Service (`resonote-translation`)**: Translates completed ASR segments on a separate worker with a 60-second request timeout and persistent retries.
 - **Meeting Notes Worker (`resonote-meeting-notes`)**: Runs one queued analysis at a time and checkpoints after every unit. Each unit is attempted at most three times with a fixed backoff supplied by an injectable sleeper, stopping is cooperative, and shutdown waits at most two seconds so quitting never hangs on a slow provider.
-- **ASR Requests**: Run synchronously on the transcription worker. oMLX owns inference and model lifetime; request failures remain inside the durable retry queue.
+- **Local ASR Requests**: Run synchronously on the transcription worker. oMLX owns inference and model lifetime; request failures remain inside the durable retry queue.
 - **UI WebView**: Manages UI state and settings. Closing the window hides the app to the system tray, while background services keep running.
 
 ## Code Modules
@@ -87,6 +87,7 @@ Context is layered and lives in two different documents.
 - `storage.rs`: Session directory structure, atomic JSON writes, and startup recovery.
 - `vad.rs`: `sherpa-onnx` Silero VAD implementation plus a bounded 10.24-second quiet-input fallback. Each window keeps normal Silero segments when they cover the audible frames; low-level windows with insufficient Silero coverage are queued whole so distant or synthetic speech is not silently dropped.
 - `models.rs`: Pinned Silero VAD asset download, resume, and checksum validation.
+- `fish.rs` handles opt-in Fish Audio transcription on a separate worker. A bounded channel carries 40 ms mono PCM frames after local recording. Only that worker writes to the fixed TLS WebSocket endpoint. The server runs VAD and speaker diarization. Drafts live in recording status. Committed turns enter the transcript as complete, triggering the usual translation path. Waiting for final results on stop is bounded. Failed streams never enqueue audio for later upload.
 - `asr.rs`: Loopback-only oMLX URL validation, multipart WAV transport, bounded response parsing, and sanitized errors.
 - `transcription.rs`: Resumable queue management and sequential oMLX requests.
 - `openai_compatible.rs`: Shared Chat Completions transport — URL normalization, auth rules, redirect and response-size policy, and error sanitization.
@@ -144,7 +145,7 @@ Workers check the tombstone under the lifecycle lock immediately before committi
 
 - **Zero-Dependency UI**: Uses the OS native WebView. Preact is bundled without virtual lists or heavy frameworks.
 - **External Local Inference**: Resonote connects to an oMLX service the user starts separately. The packaged app starts no server or subprocess.
-- **Loopback Boundary**: ASR endpoint validation accepts only localhost and loopback IP addresses, keeping speech audio on the machine.
+- **Loopback Boundary**: oMLX endpoint validation accepts only localhost and loopback IP addresses, keeping speech audio on the machine.
 
 ## Platform Notes
 
@@ -156,3 +157,8 @@ Workers check the tombstone under the lifecycle lock immediately before committi
 - **ASR Discovery**: Discover compatible speech models from oMLX instead of shipping a fixed model catalog.
 - **Auto-Update**: Implement Tauri updater securely using HTTPS manifests and offline code signing keys.
 - **Global Shortcuts**: Support hotkeys with custom capability permissions.
+
+
+## Text provider protocols
+
+Translation and meeting notes have independent settings. Both use the shared Rust chat client for inference, connection tests and model discovery. The normalized chat URL remains the credential and snapshot identity. Only the official Claude preset maps completion requests to `/v1/messages`, with a top-level system prompt, an API version and an API key header. Both official presets use `/v1/models` with the corresponding authentication. The notes planner meters the same serialized body as the transport. A custom service keeps the original compatible format regardless of the model name.

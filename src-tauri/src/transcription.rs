@@ -120,9 +120,31 @@ impl TranscriptionService {
         settings: &TranscriptionSettings,
         translation: &TranslationSnapshot,
     ) -> Result<TranscriptSegment, TranscriptionError> {
+        self.store_segment(
+            session_dir,
+            session_id,
+            segment,
+            settings,
+            translation,
+            None,
+        )
+    }
+
+    pub(crate) fn store_segment(
+        &self,
+        session_dir: &Path,
+        session_id: &str,
+        segment: &SpeechSegment,
+        settings: &TranscriptionSettings,
+        translation: &TranslationSnapshot,
+        committed: Option<(String, String)>,
+    ) -> Result<TranscriptSegment, TranscriptionError> {
         let lock = self.inner.document_lock(session_dir);
         let document_guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let path = session_dir.join(DOCUMENT_NAME);
+        if self.inner.lifecycle.is_deleting(session_dir) || !session_dir.is_dir() {
+            return Err(TranscriptionError::MissingSessionDirectory);
+        }
         let mut document = if path.exists() {
             let mut document = load_document(&path)?;
             if document.schema_version == 1 && !is_supported_model(&document.model_id) {
@@ -166,7 +188,7 @@ impl TranscriptionService {
         let mut writer = RecoverableWavWriter::create(audio_path, TARGET_SAMPLE_RATE)?;
         writer.append(&segment.samples)?;
         writer.finalize()?;
-        let item = TranscriptSegment {
+        let mut item = TranscriptSegment {
             attempts: 0,
             audio_file: relative_audio,
             detected_language: String::new(),
@@ -178,11 +200,30 @@ impl TranscriptionService {
             status: TranscriptSegmentStatus::Pending,
             text: String::new(),
         };
+        if let Some((text, language)) = committed {
+            item.text = text;
+            item.detected_language = language;
+            item.status = TranscriptSegmentStatus::Complete;
+            document.status = TranscriptDocumentStatus::Complete;
+            document.model_id = crate::fish::MODEL.into();
+            document.endpoint = crate::fish::URL.into();
+        } else {
+            document.status = TranscriptDocumentStatus::Pending;
+        }
         document.segments.push(item.clone());
-        document.status = TranscriptDocumentStatus::Pending;
         document.updated_at = Utc::now();
         save_document(&path, &document)?;
         drop(document_guard);
+        if item.status == TranscriptSegmentStatus::Complete {
+            self.inner.publish_segment(session_id, &item);
+            (self.inner.completion_observer)(
+                session_dir.to_owned(),
+                session_id.to_owned(),
+                translation.clone(),
+                item.clone(),
+            );
+            return Ok(item);
+        }
 
         self.inner
             .known_sessions

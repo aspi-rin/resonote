@@ -402,6 +402,7 @@ pub(super) struct OutputRouter<'a> {
     pub(super) transcription: Option<Arc<TranscriptionService>>,
     pub(super) transcription_config: Arc<RwLock<RecordingTranscriptionConfig>>,
     vad: Option<VoiceActivitySegmenter>,
+    fish: Option<crate::fish::Stream>,
 }
 
 impl<'a> OutputRouter<'a> {
@@ -417,6 +418,18 @@ impl<'a> OutputRouter<'a> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .transcription
             .clone();
+        let fish = transcription
+            .as_ref()
+            .filter(|_| transcription_settings.fish_enabled)
+            .map(|service| {
+                crate::fish::Stream::start(
+                    archive.session_dir().to_owned(),
+                    archive.manifest().session_id.clone(),
+                    transcription_config.clone(),
+                    service.clone(),
+                    status.clone(),
+                )
+            });
         let vad = vad_model
             .map(|path| {
                 VoiceActivitySegmenter::new(
@@ -434,6 +447,7 @@ impl<'a> OutputRouter<'a> {
             transcription,
             transcription_config,
             vad,
+            fish,
         })
     }
 
@@ -452,6 +466,9 @@ impl<'a> OutputRouter<'a> {
                 .saturating_add(samples.len() as u64);
         }
         self.archive.append(samples)?;
+        if let Some(fish) = &mut self.fish {
+            fish.push(samples);
+        }
         if let Some(vad) = self.vad.as_mut() {
             let output = vad.push(samples);
             self.handle_vad_output(output)?;
@@ -460,6 +477,9 @@ impl<'a> OutputRouter<'a> {
     }
 
     pub(super) fn finish(&mut self) -> Result<(), RecordingError> {
+        if let Some(fish) = self.fish.take() {
+            fish.finish();
+        }
         if let Some(vad) = self.vad.as_mut() {
             let output = vad.finish();
             self.handle_vad_output(output)?;

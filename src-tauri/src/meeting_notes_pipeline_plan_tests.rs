@@ -55,6 +55,7 @@ fn clean_overhead(snapshot: &InputSnapshot) -> usize {
 fn measure_clean(snapshot: &InputSnapshot, parts: &[CleanedPart]) -> usize {
     let user = clean_user_message(snapshot, parts);
     measure_request(
+        &snapshot.provider.endpoint,
         &snapshot.provider.model,
         &chat_messages(CLEAN_SYSTEM_PROMPT, &user),
     )
@@ -63,13 +64,21 @@ fn measure_clean(snapshot: &InputSnapshot, parts: &[CleanedPart]) -> usize {
 fn measure_reduce(snapshot: &InputSnapshot, candidates: &[MeetingSummary]) -> usize {
     let system = summary_system_prompt(SummaryScope::Reduce);
     let user = reduce_user_message(snapshot, candidates);
-    measure_request(&snapshot.provider.model, &chat_messages(&system, &user))
+    measure_request(
+        &snapshot.provider.endpoint,
+        &snapshot.provider.model,
+        &chat_messages(&system, &user),
+    )
 }
 
 fn measure_summary(snapshot: &InputSnapshot, segments: &[CleanedSegment]) -> usize {
     let system = summary_system_prompt(SummaryScope::Map);
     let user = summary_user_message(snapshot, segments);
-    measure_request(&snapshot.provider.model, &chat_messages(&system, &user))
+    measure_request(
+        &snapshot.provider.endpoint,
+        &snapshot.provider.model,
+        &chat_messages(&system, &user),
+    )
 }
 
 fn snapshot_with(segments: Vec<SourceSegmentSnapshot>, body_characters: usize) -> InputSnapshot {
@@ -478,6 +487,7 @@ fn renders_the_global_context_then_the_meeting_context_then_the_parts() {
 fn never_sends_audio_paths_credentials_or_device_information() {
     let snapshot = input_snapshot();
     let clean = request_body(
+        &snapshot.provider.endpoint,
         &snapshot.provider.model,
         &chat_messages(
             CLEAN_SYSTEM_PROMPT,
@@ -486,6 +496,7 @@ fn never_sends_audio_paths_credentials_or_device_information() {
         Some(MAX_OUTPUT_TOKENS),
     );
     let summary = request_body(
+        &snapshot.provider.endpoint,
         &snapshot.provider.model,
         &chat_messages(
             &summary_system_prompt(SummaryScope::Direct),
