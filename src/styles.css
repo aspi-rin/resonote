@@ -669,6 +669,7 @@ h1, h2, h3 {
   font-size: 14px;
   line-height: 1.8;
 }
+.record-view .transcript-row { grid-template-columns: minmax(0, 1fr); }
 .transcript-row:last-child { border-bottom: 0; }
 .transcript-row time {
   display: inline-flex;
@@ -1224,6 +1225,7 @@ h1, h2, h3 {
   .transcript-control { min-width: 0; flex: 1 1 0; }
   .transcript-control select { width: 100%; min-width: 0; }
   .transcript-row { grid-template-columns: minmax(52px, auto) minmax(0, 1fr); gap: 9px; padding: 14px 0; font-size: 13px; }
+  .record-view .transcript-row { grid-template-columns: minmax(0, 1fr); }
   .transcript-row.bilingual .transcript-copy { grid-template-columns: minmax(0, 1fr); gap: 7px; }
   .transcript-translation { font-size: 12px; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }

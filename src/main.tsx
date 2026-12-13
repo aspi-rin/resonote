@@ -14,7 +14,6 @@ import {
   TextField,
   Toggle,
   formatBytes,
-  formatClock,
   formatDuration,
   isTauri,
   type IconName,
@@ -871,7 +870,7 @@ function LiveTranscriptPanel({ t, draft, segments, translations, settings, trans
     <div class="transcript-scroll" tabIndex={0} aria-label={t("liveTranscript")} ref={scrollRef} onScroll={trackScroll} aria-live="polite" aria-relevant="additions text">
       {segments.length === 0
         ? !draft && <p class="transcript-empty">{t("liveTranscriptEmpty")}</p>
-        : <ol class="transcript-list">{segments.filter((segment) => segment.status !== "complete" || hasSpokenContent(segment.text)).map((segment) => { const translation = translations.find((item) => item.segmentId === segment.id); return <li class={`transcript-row ${segment.status} ${translation ? "bilingual" : ""}`} key={segment.id}><time>{formatClock(segment.startMs)}</time><div class="transcript-copy"><span class="transcript-source">{segmentText(t, segment)}</span>{translation && <span class={`transcript-translation ${translation.status}`}>{translationText(t, translation)}</span>}</div></li>; })}</ol>}
+        : <ol class="transcript-list">{segments.filter((segment) => segment.status !== "complete" || hasSpokenContent(segment.text)).map((segment) => { const translation = translations.find((item) => item.segmentId === segment.id); return <li class={`transcript-row ${segment.status} ${translation ? "bilingual" : ""}`} key={segment.id}><div class="transcript-copy"><span class="transcript-source">{segmentText(t, segment)}</span>{translation && <span class={`transcript-translation ${translation.status}`}>{translationText(t, translation)}</span>}</div></li>; })}</ol>}
       {draft && <p class="fish-draft">{draft}</p>}
     </div>
   </>;

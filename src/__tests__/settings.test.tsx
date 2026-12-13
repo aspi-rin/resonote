@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { translator } from "../i18n";
 import { AUTOSAVE_DELAY_MS } from "../main";
 import { ApiKeyField, apiKeySecret, secretBlocksSave } from "../meeting_notes_ui";
-import { appSettings, errorPayload, scriptAppDefaults } from "../test/fixtures";
+import { appSettings, errorPayload, scriptAppDefaults, transcriptDocument, transcriptSegment } from "../test/fixtures";
 import { openTab, renderApp, settingsSection, typeInto } from "../test/render";
 import { callsOf, lastCall, script, scriptFailure } from "../test/tauri";
 import type { AppSettingsWithoutSecrets, ProviderKind, ProviderSettingsView, SettingsSecretUpdates, TestProviderSettingsRequest } from "../types";
@@ -758,5 +758,32 @@ describe("official cloud providers", () => {
     await renderApp(t);
 
     expect(document.querySelector(".transcription-badge")).toBeNull();
+  });
+
+  it("omits timestamps from live transcript rows", async () => {
+    scriptAppDefaults({
+      transcript: transcriptDocument([
+        transcriptSegment({ endMs: 421_000, id: 1, startMs: 420_000, text: "[speaker:6] こっちこっち！" }),
+      ]),
+    });
+    script("get_recording_status", () => ({
+      audioFormat: "flac",
+      audioSource: "mixed",
+      bytesWritten: 0,
+      elapsedMs: 420_000,
+      microphoneDb: -60,
+      microphoneWaveform: [],
+      outputDirectory: null,
+      phase: "recording",
+      segmentCount: 1,
+      sessionId: "live-session",
+      systemDb: -60,
+      systemWaveform: [],
+      vadProbability: 0,
+    }));
+    await renderApp(t);
+
+    expect(await screen.findByText("[speaker:6] こっちこっち！")).toBeTruthy();
+    expect(document.querySelector(".record-view .transcript-row time")).toBeNull();
   });
 });
