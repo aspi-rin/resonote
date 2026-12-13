@@ -24,6 +24,8 @@ export interface ProviderSettingsView {
 export type ProviderKind = "meetingNotes" | "translation";
 
 export interface AppSettings {
+  fishKeyConfigured?: boolean;
+  fishKeyDraft?: string;
   audio: {
     format: AudioFormat;
     microphoneGain: number;
@@ -44,6 +46,7 @@ export interface AppSettings {
     requestTimeoutSeconds: number;
   };
   transcription: {
+    fishEnabled: boolean;
     endpoint: string;
     language: string;
     modelId: string;
@@ -60,11 +63,12 @@ export interface AppSettings {
 export type SecretUpdate = { action: "keep" } | { action: "set"; value: string } | { action: "clear" };
 
 export interface SettingsSecretUpdates {
+  fishApiKey?: SecretUpdate;
   meetingNotesApiKey: SecretUpdate;
   translationApiKey: SecretUpdate;
 }
 
-export interface AppSettingsWithoutSecrets extends Omit<AppSettings, "meetingNotes" | "translation"> {
+export interface AppSettingsWithoutSecrets extends Omit<AppSettings, "fishKeyConfigured" | "fishKeyDraft" | "meetingNotes" | "translation"> {
   meetingNotes: Omit<AppSettings["meetingNotes"], "apiKey" | "apiKeyConfigured" | "verified">;
   translation: Omit<AppSettings["translation"], "apiKey" | "apiKeyConfigured" | "verified">;
 }
@@ -77,6 +81,7 @@ export interface TestProviderSettingsRequest {
 }
 
 export interface RecordingStatus {
+  fishDraft?: string;
   audioSource: AudioSourceMode;
   capturedSamples: number;
   elapsedMs: number;
@@ -547,6 +552,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     verified: false,
   },
   transcription: {
+    fishEnabled: false,
     endpoint: "http://127.0.0.1:8000/v1",
     language: "auto",
     modelId: "mlx-community--Qwen3-ASR-1.7B-8bit",

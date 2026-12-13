@@ -1,6 +1,7 @@
 #[cfg(not(target_os = "macos"))]
 compile_error!("Resonote currently supports macOS only");
 
+mod fish;
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -301,7 +302,7 @@ fn start_recording(
 ) -> Result<RecordingStatus, String> {
     let settings = settings.snapshot();
     recording
-        .start(settings.audio, settings.transcription, settings.translation)
+        .start_configured(settings)
         .map_err(|error| error.to_string())
 }
 
@@ -579,11 +580,7 @@ pub fn run() {
             app.manage(model_manager);
             if startup_settings.desktop.start_recording_on_launch {
                 let recording = app.state::<RecordingService>();
-                if let Err(error) = recording.start(
-                    startup_settings.audio,
-                    startup_settings.transcription,
-                    startup_settings.translation,
-                ) {
+                if let Err(error) = recording.start_configured(startup_settings) {
                     tracing::error!(?error, "failed to start launch recording");
                 }
             }

@@ -14,7 +14,6 @@ import {
   TextField,
   Toggle,
   formatBytes,
-  formatClock,
   formatDuration,
   isTauri,
   type IconName,
@@ -44,6 +43,9 @@ import {
   type AnalysisStatus,
   type ProviderFetchProps,
   type ProviderKeyProps,
+  type ProviderPreset,
+  endpointHost,
+  PROVIDER_PRESETS,
   type ProviderTestProps,
 } from "./meeting_notes_ui";
 import {
@@ -118,6 +120,10 @@ function saveSettingsPayload(settings: AppSettings, secrets: SettingsSecretUpdat
       targetLanguage: settings.translation.targetLanguage,
     },
   };
+  if (settings.fishKeyDraft !== undefined) {
+    const value = settings.fishKeyDraft.trim();
+    secrets = { ...secrets, fishApiKey: value ? { action: "set", value } : { action: "clear" } };
+  }
   return { secrets, settings: payload };
 }
 
@@ -184,6 +190,7 @@ export function App() {
   const autosaveReady = isTauri
     && pendingSignature !== JSON.stringify(saveSettingsPayload(confirmed))
     && rejectedSave.current !== pendingSignature
+    && (!settings.transcription.fishEnabled || !!(settings.fishKeyDraft?.trim() ?? settings.fishKeyConfigured))
     && !blocked.meetingNotes
     && !blocked.translation
     && !busy
@@ -499,6 +506,28 @@ export function App() {
     setKeyDrafts((current) => ({ ...current, [provider]: value }));
   };
 
+  const changeEndpoint = (provider: ProviderKind, endpoint: string, preset?: ProviderPreset) => {
+    const previous = settings[provider].endpoint;
+    if (previous !== endpoint) {
+      setFetchedModels((current) => ({ ...current, [provider]: [] }));
+      setFetchErrors((current) => ({ ...current, [provider]: null }));
+      setTestErrors((current) => ({ ...current, [provider]: null }));
+      // Never carry a stored or in-progress cloud key to a different service.
+      const from = endpointHost(previous);
+      const to = endpointHost(endpoint);
+      if (from !== to && PROVIDER_PRESETS.some((item) => item.endpoint.startsWith("https:") && [from, to].includes(endpointHost(item.endpoint)))) {
+        updateApiKey(provider, "");
+      }
+    }
+    update((next) => {
+      next[provider].endpoint = endpoint;
+      if (preset) next[provider].model = preset.defaultModel;
+      if (provider === "meetingNotes" && preset?.maxInputCharacters !== undefined) {
+        next.meetingNotes.maxInputCharacters = preset.maxInputCharacters;
+      }
+    });
+  };
+
   const saveSettings = async () => {
     cancelAutosave();
     const attempted = pendingSignature;
@@ -745,7 +774,7 @@ export function App() {
 
           {tab === "record" && <RecordView t={t} settings={settings} recording={recording} transcription={transcription} model={model} liveSegments={liveTranscript.segments} liveTranslations={liveTranscript.translations} busy={busy} isActive={isActive} changeLanguages={changeRecordingLanguages} changeSource={changeAudioSource} start={startRecording} stop={stopRecording} />}
           {tab === "history" && <HistoryView t={t} locale={locale} history={history} analyses={analyses} analysisBusy={analysisBusy} analysisErrors={analysisErrors} analysisStatuses={analysisStatuses} expanded={expanded} globalContext={globalContext.content} settings={settings} cancel={(sessionId) => controlRun(sessionId, "cancel_session_analysis")} generate={generateAnalysis} openSettings={() => setTab("settings")} retry={(sessionId) => controlRun(sessionId, "retry_session_analysis")} saveContext={(sessionId, content) => void saveMeetingContext(sessionId, content)} toggle={toggleSession} refresh={() => void refreshHistory()} open={(sessionId) => void invoke("open_recording_directory", { sessionId }).catch((reason) => setError(String(reason)))} remove={(sessionId) => void deleteRecording(sessionId)} />}
-          {tab === "settings" && <SettingsView t={t} locale={locale} settings={settings} busy={busy || isActive} modelTransitioning={modelTransitioning} saved={saved} update={update} model={model} installModel={installModel} cancelModel={() => void cancelModel()} chooseOutputDirectory={() => void chooseOutputDirectory()} globalContext={globalDraft} globalNotice={globalNotice} globalRevision={globalContext.revision} saveGlobalContext={() => void saveGlobalContext()} providerFetch={{ errors: fetchErrors, fetch: (provider) => void fetchProviderModels(provider), models: fetchedModels, running: fetchingModels }} providerKeys={{ blocked, focus: focusApiKey, secrets, update: updateApiKey, values: apiKeys }} providerTest={{ confirmed, errors: testErrors, running: testing, test: (provider) => void testProvider(provider) }} updateGlobalContext={setGlobalDraft} />}
+          {tab === "settings" && <SettingsView t={t} locale={locale} settings={settings} busy={busy || isActive} modelTransitioning={modelTransitioning} saved={saved} update={update} model={model} installModel={installModel} cancelModel={() => void cancelModel()} chooseOutputDirectory={() => void chooseOutputDirectory()} globalContext={globalDraft} globalNotice={globalNotice} globalRevision={globalContext.revision} saveGlobalContext={() => void saveGlobalContext()} providerFetch={{ errors: fetchErrors, fetch: (provider) => void fetchProviderModels(provider), models: fetchedModels, running: fetchingModels }} providerKeys={{ blocked, changeEndpoint, locked: busy || testing !== null || fetchingModels !== null, focus: focusApiKey, secrets, update: updateApiKey, values: apiKeys }} providerTest={{ confirmed, errors: testErrors, running: testing, test: (provider) => void testProvider(provider) }} updateGlobalContext={setGlobalDraft} />}
         </div>
       </main>
     </div>
@@ -786,7 +815,7 @@ function RecordView({ t, settings, recording, transcription, model, liveSegments
 
     {recording.transcriptionError && <div class="error-banner" role="alert"><strong>{t("transcriptionFailed")}</strong><span>{recording.transcriptionError}</span></div>}
 
-    <LiveTranscriptPanel key={recording.sessionId ?? "idle"} t={t} segments={liveSegments} translations={liveTranslations} settings={settings} transcription={transcription} model={model} disabled={languageSwitchingDisabled} changeLanguages={changeLanguages} />
+    <LiveTranscriptPanel draft={recording.fishDraft} key={recording.sessionId ?? "idle"} t={t} segments={liveSegments} translations={liveTranslations} settings={settings} transcription={transcription} model={model} disabled={languageSwitchingDisabled} changeLanguages={changeLanguages} />
     </section>
     <div class="record-toolbar">
       <label class="record-source transcript-control">
@@ -798,7 +827,8 @@ function RecordView({ t, settings, recording, transcription, model, liveSegments
   </div>;
 }
 
-function LiveTranscriptPanel({ t, segments, translations, settings, transcription, model, disabled, changeLanguages }: ViewProps & {
+function LiveTranscriptPanel({ t, draft, segments, translations, settings, transcription, model, disabled, changeLanguages }: ViewProps & {
+  draft?: string;
   segments: TranscriptSegment[];
   translations: TranslationSegment[];
   settings: AppSettings;
@@ -814,7 +844,7 @@ function LiveTranscriptPanel({ t, segments, translations, settings, transcriptio
     const scroller = scrollRef.current;
     if (scroller && pinnedToBottom.current) scroller.scrollTop = scroller.scrollHeight;
   };
-  useLayoutEffect(followLatest, [segments, translations]);
+  useLayoutEffect(followLatest, [segments, translations, draft]);
   useEffect(() => {
     const scroller = scrollRef.current;
     if (!scroller || typeof ResizeObserver === "undefined") return;
@@ -836,11 +866,12 @@ function LiveTranscriptPanel({ t, segments, translations, settings, transcriptio
   };
 
   return <>
-    <div class="section-heading"><div><span class="section-icon"><Icon name="text" /></span><div><h2>{t("liveTranscript")}</h2><p>{t("liveTranscriptHint")}</p></div></div><div class="transcript-heading-meta"><TranscriptionBadge t={t} status={transcription} model={model} /><div class="transcript-controls"><label class="transcript-control"><span>{t("recognitionLanguage")}</span><select disabled={disabled} value={settings.transcription.language} onChange={(event) => changeLanguages(event.currentTarget.value, settings.translation.enabled, settings.translation.targetLanguage)}><option value="auto">Auto</option><option value="zh-CN">{t("languageChineseShort")}</option><option value="Japanese">{t("languageJapaneseShort")}</option><option value="en-US">{t("languageEnglishShort")}</option></select></label><label class="transcript-control"><span>{t("translationLanguage")}</span><select disabled={disabled} value={settings.translation.enabled ? settings.translation.targetLanguage : "off"} onChange={(event) => updateTranslationLanguage(event.currentTarget.value)}><option value="off">{t("noTranslation")}</option><option value="Chinese">{t("languageChineseShort")}</option><option value="Japanese">{t("languageJapaneseShort")}</option><option value="English">{t("languageEnglishShort")}</option></select></label></div></div></div>
+    <div class="section-heading"><div><span class="section-icon"><Icon name="text" /></span><div><h2>{t("liveTranscript")}</h2><p>{t(settings.transcription.fishEnabled ? "fishLive" : "liveTranscriptHint")}</p></div></div><div class="transcript-heading-meta">{!settings.transcription.fishEnabled && <TranscriptionBadge t={t} status={transcription} model={model} />}<div class="transcript-controls"><label class="transcript-control"><span>{t("recognitionLanguage")}</span><select disabled={disabled} value={settings.transcription.language} onChange={(event) => changeLanguages(event.currentTarget.value, settings.translation.enabled, settings.translation.targetLanguage)}><option value="auto">Auto</option><option value="zh-CN">{t("languageChineseShort")}</option><option value="Japanese">{t("languageJapaneseShort")}</option><option value="en-US">{t("languageEnglishShort")}</option></select></label><label class="transcript-control"><span>{t("translationLanguage")}</span><select disabled={disabled} value={settings.translation.enabled ? settings.translation.targetLanguage : "off"} onChange={(event) => updateTranslationLanguage(event.currentTarget.value)}><option value="off">{t("noTranslation")}</option><option value="Chinese">{t("languageChineseShort")}</option><option value="Japanese">{t("languageJapaneseShort")}</option><option value="English">{t("languageEnglishShort")}</option></select></label></div></div></div>
     <div class="transcript-scroll" tabIndex={0} aria-label={t("liveTranscript")} ref={scrollRef} onScroll={trackScroll} aria-live="polite" aria-relevant="additions text">
       {segments.length === 0
-        ? <p class="transcript-empty">{t("liveTranscriptEmpty")}</p>
-        : <ol class="transcript-list">{segments.filter((segment) => segment.status !== "complete" || hasSpokenContent(segment.text)).map((segment) => { const translation = translations.find((item) => item.segmentId === segment.id); return <li class={`transcript-row ${segment.status} ${translation ? "bilingual" : ""}`} key={segment.id}><time>{formatClock(segment.startMs)}</time><div class="transcript-copy"><span class="transcript-source">{segmentText(t, segment)}</span>{translation && <span class={`transcript-translation ${translation.status}`}>{translationText(t, translation)}</span>}</div></li>; })}</ol>}
+        ? !draft && <p class="transcript-empty">{t("liveTranscriptEmpty")}</p>
+        : <ol class="transcript-list">{segments.filter((segment) => segment.status !== "complete" || hasSpokenContent(segment.text)).map((segment) => { const translation = translations.find((item) => item.segmentId === segment.id); return <li class={`transcript-row ${segment.status} ${translation ? "bilingual" : ""}`} key={segment.id}><div class="transcript-copy"><span class="transcript-source">{segmentText(t, segment)}</span>{translation && <span class={`transcript-translation ${translation.status}`}>{translationText(t, translation)}</span>}</div></li>; })}</ol>}
+      {draft && <p class="fish-draft">{draft}</p>}
     </div>
   </>;
 }
@@ -883,19 +914,35 @@ export function SettingsView({ t, locale, settings, busy, modelTransitioning, sa
       <div class="path-field"><span>{t("output")}</span><div class="path-row"><code>{settings.audio.outputDirectory ?? t("appDefault")}</code><button class="icon-button" type="button" onClick={chooseOutputDirectory}><Icon name="folder" />{t("chooseFolder")}</button>{settings.audio.outputDirectory && <button class="icon-button" type="button" onClick={() => update((next) => { next.audio.outputDirectory = null; })}>{t("useDefault")}</button>}</div></div>
     </SettingsSection>
 
-    <SettingsSection icon="archive" title={t("asr")} action={<ModelActionButton t={t} model={model} busy={modelTransitioning} install={installModel} cancel={cancelModel} />}>
+    <SettingsSection icon="archive" title={t("asr")} action={!settings.transcription.fishEnabled && <ModelActionButton t={t} model={model} busy={modelTransitioning} install={installModel} cancel={cancelModel} />}>
       <div class="form-grid">
+        <SelectField label={t("asrProvider")} disabled={busy} value={settings.transcription.fishEnabled ? "fish" : "local"}
+          options={[{ value: "local", label: t("localAsr") }, { value: "fish", label: t("fishAsr") }]}
+          onChange={(value) => update((next) => { next.transcription.fishEnabled = value === "fish"; })} />
+        {settings.transcription.fishEnabled && <label class="field">
+          <span>Fish Audio API Key</span>
+          <input type="password" autoComplete="off" disabled={busy} value={settings.fishKeyDraft ?? ""}
+            placeholder={t(settings.fishKeyConfigured ? "fishSaved" : "fishRequired")}
+            onInput={(event) => { const value = event.currentTarget.value; update((next) => { next.fishKeyDraft = value || undefined; }); }} />
+        </label>}
+      </div>
+      {settings.transcription.fishEnabled && <p class="fish-info">{t("fishPrivacy")}</p>}
+      {settings.fishKeyConfigured && <button type="button" class="secondary-button" disabled={busy}
+        onClick={() => update((next) => { next.fishKeyDraft = ""; next.transcription.fishEnabled = false; })}>{t("fishClear")}</button>}
+      {!settings.transcription.fishEnabled && <div class="form-grid">
         <TextField label={t("transcriptionEndpoint")} type="url" value={settings.transcription.endpoint} onChange={(value) => update((next) => { next.transcription.endpoint = value; })} />
         <AsrModelField key={settings.transcription.endpoint.trim()} t={t} endpoint={settings.transcription.endpoint.trim()} value={settings.transcription.modelId} disabled={busy} onChange={(value) => update((next) => { next.transcription.modelId = value; })} />
-      </div>
+      </div>}
       <div class="form-grid">
         <SelectField label={t("recognitionLanguage")} value={settings.transcription.language} onChange={(value) => update((next) => { next.transcription.language = value; })} options={[{ value: "auto", label: t("automatic") }, { value: "zh-CN", label: t("chinese") }, { value: "en-US", label: t("english") }, { value: "Japanese", label: t("japanese") }]} />
+        {!settings.transcription.fishEnabled && <>
         <NumberField label={t("threads")} value={settings.transcription.threads} min={1} max={16} onChange={(value) => update((next) => { next.transcription.threads = value; })} />
         <RangeField label={t("vadThreshold")} value={settings.transcription.vad.activationThreshold} min={0.1} max={0.95} step={0.05} suffix="" onChange={(value) => update((next) => { next.transcription.vad.activationThreshold = value; })} />
+        </>}
       </div>
     </SettingsSection>
 
-    <SettingsSection action={providerAction("translation")} icon="text" title={t("translation")}><Toggle label={t("enableTranslation")} checked={settings.translation.enabled} onChange={(checked) => update((next) => { next.translation.enabled = checked; })} /><div class="form-grid"><SelectField disabled={!settings.translation.enabled} label={t("translationLanguage")} value={settings.translation.targetLanguage} onChange={(value) => update((next) => { next.translation.targetLanguage = value; })} options={[{ value: "Chinese", label: t("chinese") }, { value: "English", label: t("english") }, { value: "Japanese", label: t("japanese") }, { value: "Korean", label: t("korean") }]} /><ProviderEndpointFields disabled={!settings.translation.enabled} endpoint={settings.translation.endpoint} endpointLabel={t("translationEndpoint")} t={t} onEndpoint={(value) => update((next) => { next.translation.endpoint = value; })} onSelect={(preset) => update((next) => { next.translation.endpoint = preset.endpoint; next.translation.model = preset.defaultModel; })} /><ProviderModelField disabled={!settings.translation.enabled} endpoint={settings.translation.endpoint} fetch={providerFetch} fetchBlocked={fetchBlocked(providerKeys.blocked.translation)} label={t("translationModel")} provider="translation" t={t} value={settings.translation.model} onChange={(value) => update((next) => { next.translation.model = value; })} /><ProviderKeyField configured={settings.translation.apiKeyConfigured} keys={providerKeys} provider="translation" t={t} /></div><EndpointWarning blocked={providerKeys.blocked.translation} endpoint={settings.translation.endpoint} t={t} />{providerStatus("translation")}</SettingsSection>
+    <SettingsSection action={providerAction("translation")} icon="text" title={t("translation")}><Toggle label={t("enableTranslation")} checked={settings.translation.enabled} onChange={(checked) => update((next) => { next.translation.enabled = checked; })} /><div class="form-grid"><SelectField label={t("translationLanguage")} value={settings.translation.targetLanguage} onChange={(value) => update((next) => { next.translation.targetLanguage = value; })} options={[{ value: "Chinese", label: t("chinese") }, { value: "English", label: t("english") }, { value: "Japanese", label: t("japanese") }, { value: "Korean", label: t("korean") }]} /><ProviderEndpointFields disabled={providerKeys.locked} endpoint={settings.translation.endpoint} endpointLabel={t("translationEndpoint")} t={t} onEndpoint={(value, preset) => providerKeys.changeEndpoint("translation", value, preset)} /><ProviderModelField endpoint={settings.translation.endpoint} fetch={providerFetch} fetchBlocked={fetchBlocked(providerKeys.blocked.translation)} label={t("translationModel")} provider="translation" t={t} value={settings.translation.model} onChange={(value) => update((next) => { next.translation.model = value; })} /><ProviderKeyField configured={settings.translation.apiKeyConfigured} keys={providerKeys} provider="translation" t={t} /></div><EndpointWarning blocked={providerKeys.blocked.translation} endpoint={settings.translation.endpoint} t={t} />{providerStatus("translation")}</SettingsSection>
 
     <MeetingNotesProviderSection action={providerAction("meetingNotes")} blocked={providerKeys.blocked.meetingNotes} fetch={providerFetch} fetchBlocked={fetchBlocked(providerKeys.blocked.meetingNotes)} keys={providerKeys} settings={settings} status={providerStatus("meetingNotes")} t={t} update={update} />
 

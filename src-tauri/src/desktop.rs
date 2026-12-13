@@ -166,10 +166,7 @@ fn toggle_recording(app: &AppHandle) {
     match recording.status().phase {
         RecordingPhase::Idle | RecordingPhase::Failed => {
             let settings = app.state::<SettingsStore>().snapshot();
-            if let Err(error) = recording
-                .start(settings.audio, settings.transcription, settings.translation)
-                .map(|_| ())
-            {
+            if let Err(error) = recording.start_configured(settings).map(|_| ()) {
                 tracing::error!(?error, "tray recording action failed");
             }
         }

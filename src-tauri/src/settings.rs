@@ -101,6 +101,10 @@ impl Default for AudioSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TranscriptionSettings {
+    pub fish_enabled: bool,
+    // Only populated for a recording, never copied into IPC or a session file.
+    #[serde(skip)]
+    pub(crate) fish_key: SecretString,
     pub endpoint: String,
     pub language: String,
     pub model_id: String,
@@ -265,6 +269,8 @@ impl Default for TranslationSnapshot {
 impl Default for TranscriptionSettings {
     fn default() -> Self {
         Self {
+            fish_enabled: false,
+            fish_key: SecretString::default(),
             endpoint: DEFAULT_OMLX_ENDPOINT.to_owned(),
             language: "auto".to_owned(),
             model_id: DEFAULT_MODEL_ID.to_owned(),
@@ -283,6 +289,7 @@ const fn default_transcription_threads() -> u16 {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppSettings {
+    pub(crate) fish_api_key: SecretString,
     pub audio: AudioSettings,
     pub desktop: DesktopSettings,
     pub meeting_notes: MeetingNotesSettings,
@@ -332,6 +339,7 @@ pub struct MeetingNotesSettingsView {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettingsView {
+    pub fish_key_configured: bool,
     pub audio: AudioSettings,
     pub desktop: DesktopSettings,
     pub meeting_notes: MeetingNotesSettingsView,
@@ -391,6 +399,7 @@ impl fmt::Debug for SecretUpdate {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SettingsSecretUpdates {
+    pub fish_api_key: SecretUpdate,
     pub meeting_notes_api_key: SecretUpdate,
     pub translation_api_key: SecretUpdate,
 }
@@ -398,6 +407,7 @@ pub struct SettingsSecretUpdates {
 impl AppSettings {
     pub fn view(&self) -> AppSettingsView {
         AppSettingsView {
+            fish_key_configured: !self.fish_api_key.trimmed().is_empty(),
             audio: self.audio.clone(),
             desktop: self.desktop.clone(),
             meeting_notes: MeetingNotesSettingsView {
@@ -429,6 +439,13 @@ impl AppSettings {
         incoming: AppSettingsWithoutSecrets,
         secrets: SettingsSecretUpdates,
     ) -> Self {
+        match secrets.fish_api_key {
+            SecretUpdate::Keep => (),
+            SecretUpdate::Clear => self.fish_api_key = SecretString::default(),
+            SecretUpdate::Set { value } => {
+                self.fish_api_key = SecretString::new(value.trim().to_owned())
+            }
+        }
         self.audio = incoming.audio;
         self.desktop = incoming.desktop;
         self.transcription = incoming.transcription;
@@ -476,6 +493,11 @@ impl AppSettings {
         if !(1..=16).contains(&self.transcription.threads) {
             return Err(SettingsError::Validation(
                 "transcription threads must be between 1 and 16".to_owned(),
+            ));
+        }
+        if self.transcription.fish_enabled && self.fish_api_key.trimmed().is_empty() {
+            return Err(SettingsError::Validation(
+                "Fish Audio requires an API key".into(),
             ));
         }
         audio_transcriptions_url(&self.transcription.endpoint).map_err(|_| {
@@ -1386,5 +1408,43 @@ mod tests {
 
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn fish_key_is_required_write_only_and_clearable() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let store = SettingsStore::open(path.clone()).unwrap();
+        let mut incoming = without_secrets(&AppSettings::default());
+        incoming.transcription.fish_enabled = true;
+        assert!(store.save(incoming.clone(), Default::default()).is_err());
+        let view = store
+            .save(
+                incoming.clone(),
+                SettingsSecretUpdates {
+                    fish_api_key: SecretUpdate::Set {
+                        value: " synthetic ".into(),
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(view.fish_key_configured);
+        assert!(!serde_json::to_string(&view).unwrap().contains("synthetic"));
+        let store = SettingsStore::open(path).unwrap();
+        store.save(incoming.clone(), Default::default()).unwrap();
+        assert_eq!(store.snapshot().fish_api_key.trimmed(), "synthetic");
+        incoming.transcription.fish_enabled = false;
+        let view = store
+            .save(
+                incoming,
+                SettingsSecretUpdates {
+                    fish_api_key: SecretUpdate::Clear,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!view.fish_key_configured);
+        assert!(store.snapshot().fish_api_key.trimmed().is_empty());
     }
 }

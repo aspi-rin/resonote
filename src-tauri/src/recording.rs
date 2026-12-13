@@ -57,6 +57,7 @@ pub struct RecordingStatus {
     pub system_db: f32,
     pub system_device: Option<String>,
     pub system_waveform: Vec<f32>,
+    pub fish_draft: String,
     pub transcription_error: Option<String>,
     pub vad_probability: f32,
 }
@@ -78,6 +79,7 @@ impl Default for RecordingStatus {
             system_db: -80.0,
             system_device: None,
             system_waveform: vec![0.0; 48],
+            fish_draft: String::new(),
             transcription_error: None,
             vad_probability: 0.0,
         }
@@ -95,7 +97,7 @@ pub struct RecordingService {
 }
 
 #[derive(Clone)]
-pub(super) struct RecordingTranscriptionConfig {
+pub(crate) struct RecordingTranscriptionConfig {
     pub(super) transcription: TranscriptionSettings,
     pub(super) translation: TranslationSnapshot,
 }
@@ -127,6 +129,16 @@ impl RecordingService {
         }
     }
 
+    pub fn start_configured(
+        &self,
+        mut settings: crate::settings::AppSettings,
+    ) -> Result<RecordingStatus, RecordingError> {
+        if settings.transcription.fish_enabled {
+            settings.transcription.fish_key = settings.fish_api_key;
+        }
+        self.start(settings.audio, settings.transcription, settings.translation)
+    }
+
     pub fn start(
         &self,
         settings: AudioSettings,
@@ -141,7 +153,7 @@ impl RecordingService {
         if active.is_some() {
             return Err(RecordingError::AlreadyRecording);
         }
-        let vad_model = if self.transcription.is_some() {
+        let vad_model = if self.transcription.is_some() && !transcription_settings.fish_enabled {
             let manager = self
                 .models
                 .as_ref()

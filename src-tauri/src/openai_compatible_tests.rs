@@ -223,8 +223,8 @@ fn includes_max_tokens_only_when_the_caller_pins_one() {
         role: ChatRole::User,
     }];
 
-    let default = request_body("notes-model", &messages, None);
-    let pinned = request_body("notes-model", &messages, Some(8_192));
+    let default = request_body("http://localhost/v1", "notes-model", &messages, None);
+    let pinned = request_body("http://localhost/v1", "notes-model", &messages, Some(8_192));
 
     assert!(!default.contains("max_tokens"));
     assert!(pinned.contains(r#""max_tokens":8192"#));
@@ -503,4 +503,158 @@ fn scripted_client_replays_results_in_call_order() {
     assert_eq!(requests[0].api_key.as_deref(), Some("secret"));
     assert_eq!(requests[0].model, "notes-model");
     assert_eq!(requests[2].messages[0], ("user".to_owned(), "c".to_owned()));
+}
+
+#[test]
+fn official_services_use_their_own_wire_formats_for_notes_and_translation() {
+    let key = SecretString::new(" local-test ".to_owned());
+    let client = ReqwestChatClient::new().unwrap();
+    for (endpoint, model, reply) in [
+        (
+            "https://api.anthropic.com/v1",
+            "claude-opus-5-5",
+            r#"{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"A"},{"type":"text","text":"B"}]}"#,
+        ),
+        (
+            "https://api.openai.com/v1",
+            "gpt-6.2-sol",
+            r#"{"choices":[{"message":{"content":"AB"}}]}"#,
+        ),
+    ] {
+        for limit in [None, Some(8192)] {
+            let server = serve_once(json_response("200 OK", reply));
+            let mut target = chat_completions_url(endpoint).unwrap();
+            let normalized = target.to_string();
+            let endpoint = if limit.is_some() {
+                normalized.as_str()
+            } else {
+                endpoint
+            };
+            let request = ChatRequest {
+                endpoint,
+                api_key: Some(&key),
+                model,
+                timeout: Duration::from_secs(2),
+                max_tokens: limit,
+                messages: vec![
+                    ChatMessage {
+                        role: ChatRole::System,
+                        content: "instruction",
+                    },
+                    ChatMessage {
+                        role: ChatRole::User,
+                        content: "语音",
+                    },
+                ],
+            };
+            let expected = request_body(endpoint, model, &request.messages, limit);
+            target = Url::parse(&format!("http://{}{}", server.address, target.path())).unwrap();
+            assert_eq!(client.complete_at(request, target).unwrap(), "AB");
+            let raw = server.handle.join().unwrap();
+            let (headers, body) = raw.split_once("\r\n\r\n").unwrap();
+            let headers = headers.to_ascii_lowercase();
+            assert_eq!(body, expected);
+            let json: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(json["model"], model);
+            assert!(json.get("temperature").is_none());
+            if model.starts_with("claude") {
+                assert!(headers.starts_with("post /v1/messages "));
+                assert!(headers.contains("x-api-key: local-test"));
+                assert!(headers.contains("anthropic-version: 2023-06-01"));
+                assert!(!headers.contains("authorization:"));
+                assert_eq!(json["system"], "instruction");
+                assert_eq!(
+                    json["messages"],
+                    serde_json::json!([{"role":"user","content":"语音"}])
+                );
+                assert_eq!(json["max_tokens"], 8192);
+            } else {
+                assert!(headers.starts_with("post /v1/chat/completions "));
+                assert!(headers.contains("authorization: bearer local-test"));
+                assert!(!headers.contains("x-api-key"));
+                assert_eq!(json["messages"][0]["role"], "system");
+                assert_eq!(json["messages"][1]["content"], "语音");
+                assert_eq!(json["max_completion_tokens"], serde_json::json!(limit));
+                assert!(json.get("max_tokens").is_none());
+            }
+        }
+        let server = serve_once(json_response("200 OK", r#"{"data":[{"id":"new-model"}]}"#));
+        let url = Url::parse(&format!(
+            "http://{}{}",
+            server.address,
+            models_url(endpoint).unwrap().path()
+        ))
+        .unwrap();
+        let ids = client
+            .models_at(
+                ModelListRequest {
+                    api_key: Some(&key),
+                    endpoint,
+                },
+                url,
+            )
+            .unwrap();
+        assert_eq!(ids, ["new-model"]);
+        let request = server.handle.join().unwrap().to_ascii_lowercase();
+        assert!(request.starts_with("get /v1/models "));
+        assert_eq!(
+            request.contains("x-api-key: local-test"),
+            model.starts_with("claude")
+        );
+        assert_eq!(
+            request.contains("anthropic-version:"),
+            model.starts_with("claude")
+        );
+        assert_eq!(
+            request.contains("authorization: bearer local-test"),
+            model.starts_with("gpt")
+        );
+    }
+}
+
+#[test]
+fn claude_probe_has_no_system_and_rejects_incomplete_answers() {
+    let body = request_body(
+        "https://api.anthropic.com/v1/",
+        "claude-haiku-4-5",
+        &[ChatMessage {
+            role: ChatRole::User,
+            content: "OK?",
+        }],
+        Some(128),
+    );
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert!(body.get("system").is_none());
+    assert_eq!(body["max_tokens"], 128);
+    assert!(matches!(
+        parse_claude(
+            r#"{"stop_reason":"max_tokens","content":[{"type":"text","text":"partial"}]}"#
+        ),
+        Err(ChatError::OutputTruncated)
+    ));
+    for reply in [
+        r#"{"stop_reason":"end_turn","content":[]}"#,
+        r#"{"stop_reason":"refusal","content":[{"type":"text","text":"no"}]}"#,
+        r#"{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"private"}]}"#,
+    ] {
+        assert!(matches!(
+            parse_claude(reply),
+            Err(ChatError::ProviderResponseInvalid)
+        ));
+    }
+}
+
+#[test]
+fn custom_hosts_keep_the_compatible_protocol_even_with_claude_model_names() {
+    for endpoint in [
+        "https://api.deepseek.com/v1",
+        "https://api.anthropic.com.example/v1",
+        "http://127.0.0.1:8000/v1",
+    ] {
+        assert!(Api::for_endpoint(endpoint) == Api::Compatible);
+        assert!(
+            request_body(endpoint, "claude-haiku-4-5", &[], Some(300))
+                .contains("\"temperature\":0")
+        );
+    }
 }

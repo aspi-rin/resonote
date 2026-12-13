@@ -70,6 +70,8 @@ export interface ProviderFetchProps {
  *  list and relies on the fetch button. */
 export const PROVIDER_PRESETS: ProviderPreset[] = [
   { defaultModel: "", endpoint: "http://127.0.0.1:8000/v1", id: "omlx", label: "oMLX", models: [] },
+  { defaultModel: "gpt-6.2-sol", endpoint: "https://api.openai.com/v1", id: "openai", label: "OpenAI", models: ["gpt-6.2-sol", "gpt-4.1-mini", "gpt-4.1"] },
+  { defaultModel: "claude-opus-5-5", endpoint: "https://api.anthropic.com/v1", id: "claude", label: "Claude (Anthropic)", models: ["claude-opus-5-5", "claude-haiku-4-5", "claude-sonnet-4-6"] },
   { defaultModel: "deepseek-chat", endpoint: "https://api.deepseek.com/v1", id: "deepseek", label: "DeepSeek", maxInputCharacters: 100_000, models: ["deepseek-chat", "deepseek-reasoner"] },
 ];
 
@@ -294,6 +296,8 @@ export function apiKeySecret(value: string, endpoint: string, confirmed: Provide
 /** The API key state of both providers, resolved by the App so one diff drives
  *  the field, the save payload and the insecure-endpoint warning. */
 export interface ProviderKeyProps {
+  locked: boolean;
+  changeEndpoint: (provider: ProviderKind, endpoint: string, preset?: ProviderPreset) => void;
   blocked: Record<ProviderKind, boolean>;
   focus: (focused: boolean) => void;
   secrets: Record<ProviderKind, SecretUpdate>;
@@ -329,7 +333,7 @@ export function ProviderKeyField({ configured, disabled = false, keys, provider,
 /** The endpoint stays the source of truth — nothing new is persisted. Picking a
  *  preset rewrites the endpoint and the model together and locks the endpoint;
  *  picking Custom only unlocks it, leaving the current values alone. */
-export function ProviderEndpointFields({ disabled = false, endpoint, endpointLabel, onEndpoint, onSelect, t }: { disabled?: boolean; endpoint: string; endpointLabel: string; onEndpoint: (endpoint: string) => void; onSelect: (preset: ProviderPreset) => void; t: Translate }) {
+export function ProviderEndpointFields({ disabled = false, endpoint, endpointLabel, onEndpoint, t }: { disabled?: boolean; endpoint: string; endpointLabel: string; onEndpoint: (endpoint: string, preset?: ProviderPreset) => void; t: Translate }) {
   const [custom, setCustom] = useState(false);
   const preset = custom ? null : matchPreset(endpoint);
   return <>
@@ -338,7 +342,7 @@ export function ProviderEndpointFields({ disabled = false, endpoint, endpointLab
       label={t("providerPreset")}
       options={[...PROVIDER_PRESETS.map((item) => ({ label: item.label, value: item.id })), { label: t("providerCustom"), value: CUSTOM_PRESET_ID }]}
       value={preset?.id ?? CUSTOM_PRESET_ID}
-      onChange={(value) => { const chosen = PROVIDER_PRESETS.find((item) => item.id === value); setCustom(chosen === undefined); if (chosen) onSelect(chosen); }}
+      onChange={(value) => { const chosen = PROVIDER_PRESETS.find((item) => item.id === value); setCustom(chosen === undefined); if (chosen) onEndpoint(chosen.endpoint, chosen); }}
     />
     <TextField disabled={disabled} label={endpointLabel} readonly={preset !== null} type="url" value={endpoint} onChange={onEndpoint} />
   </>;
@@ -403,7 +407,7 @@ export function MeetingNotesProviderSection({ action, blocked, fetch, fetchBlock
   return <SettingsSection action={action} icon="chat" title={t("meetingNotesProvider")}>
     <p class="section-note">{t("meetingNotesProviderHint")}</p>
     <div class="form-grid">
-      <ProviderEndpointFields endpoint={settings.meetingNotes.endpoint} endpointLabel={t("meetingNotesEndpoint")} t={t} onEndpoint={(value) => update((next) => { next.meetingNotes.endpoint = value; })} onSelect={(preset) => update((next) => { next.meetingNotes.endpoint = preset.endpoint; next.meetingNotes.model = preset.defaultModel; if (preset.maxInputCharacters !== undefined) next.meetingNotes.maxInputCharacters = preset.maxInputCharacters; })} />
+      <ProviderEndpointFields disabled={keys.locked} endpoint={settings.meetingNotes.endpoint} endpointLabel={t("meetingNotesEndpoint")} t={t} onEndpoint={(value, preset) => keys.changeEndpoint("meetingNotes", value, preset)} />
       <ProviderModelField endpoint={settings.meetingNotes.endpoint} fetch={fetch} fetchBlocked={fetchBlocked} label={t("meetingNotesModel")} provider="meetingNotes" t={t} value={settings.meetingNotes.model} onChange={(value) => update((next) => { next.meetingNotes.model = value; })} />
       <ProviderKeyField configured={settings.meetingNotes.apiKeyConfigured} keys={keys} provider="meetingNotes" t={t} />
     </div>

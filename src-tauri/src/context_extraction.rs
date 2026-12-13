@@ -120,7 +120,7 @@ fn extract<T: DeserializeOwned>(
     }
     let system = system_prompt(template);
     let user = user_message(template, request.output_language, text);
-    let characters = measure_request(&model, &chat_messages(&system, &user));
+    let characters = measure_request(&settings.endpoint, &model, &chat_messages(&system, &user));
     let limit = settings.max_input_characters as usize;
     if characters > limit {
         return Err(MeetingNotesError::context_too_large(characters, limit));

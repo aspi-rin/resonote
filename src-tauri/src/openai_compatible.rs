@@ -2,8 +2,8 @@ use std::{io::Read, net::IpAddr, time::Duration};
 
 use reqwest::{
     StatusCode, Url,
-    blocking::{Client, Response},
-    header::{AUTHORIZATION, CONTENT_TYPE},
+    blocking::{Client, RequestBuilder, Response},
+    header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue},
     redirect,
 };
 use serde::Deserialize;
@@ -78,71 +78,117 @@ impl ReqwestChatClient {
     }
 }
 
+// Only select a vendor protocol for its official endpoint. A custom
+// OpenAI-compatible server may advertise the exact same model names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Api {
+    Compatible,
+    OpenAi,
+    Claude,
+}
+
+impl Api {
+    fn for_endpoint(endpoint: &str) -> Self {
+        // Notes snapshots store the normalized chat URL, while translation
+        // settings may still hold the base URL. Keep existing key bindings.
+        let endpoint = endpoint.trim().trim_end_matches('/');
+        match endpoint
+            .strip_suffix("/chat/completions")
+            .unwrap_or(endpoint)
+        {
+            "https://api.openai.com/v1" => Self::OpenAi,
+            "https://api.anthropic.com/v1" => Self::Claude,
+            _ => Self::Compatible,
+        }
+    }
+
+    fn authorize(
+        self,
+        builder: RequestBuilder,
+        url: &Url,
+        key: Option<&SecretString>,
+    ) -> Result<RequestBuilder, ChatError> {
+        let key = key.map(SecretString::trimmed).filter(|key| !key.is_empty());
+        if key.is_some() && !allows_bearer_auth(url) {
+            return Err(ChatError::InsecureEndpoint);
+        }
+        if self == Self::Claude {
+            let builder = builder.header("anthropic-version", "2023-06-01");
+            return Ok(match key {
+                Some(key) => {
+                    let mut value =
+                        HeaderValue::from_str(key).map_err(|_| ChatError::RequestFailed)?;
+                    value.set_sensitive(true);
+                    builder.header("x-api-key", value)
+                }
+                None => builder,
+            });
+        }
+        Ok(match key {
+            Some(key) => builder.header(AUTHORIZATION, format!("Bearer {key}")),
+            None => builder,
+        })
+    }
+}
+
 impl ChatCompletionPort for ReqwestChatClient {
     fn complete(&self, request: ChatRequest<'_>) -> Result<String, ChatError> {
         let url = chat_completions_url(request.endpoint)?;
-        let api_key = request
-            .api_key
-            .map(SecretString::trimmed)
-            .filter(|key| !key.is_empty());
-        if api_key.is_some() && !allows_bearer_auth(&url) {
-            return Err(ChatError::InsecureEndpoint);
-        }
-        let mut builder = self
-            .client
-            .post(url)
-            .timeout(request.timeout)
-            .header(CONTENT_TYPE, "application/json");
-        if let Some(api_key) = api_key {
-            builder = builder.header(AUTHORIZATION, format!("Bearer {api_key}"));
-        }
-        let response = builder
-            .body(request_body(
-                request.model,
-                &request.messages,
-                request.max_tokens,
-            ))
-            .send()
-            .map_err(classify_transport_error)?;
-        let status = response.status();
-        if status.is_redirection() {
-            return Err(ChatError::InvalidEndpoint {
-                status: Some(status),
-            });
-        }
-        if !status.is_success() {
-            return Err(classify_status(status));
-        }
-        parse_completion(&read_body(response)?)
+        self.complete_at(request, url)
     }
 }
 
 impl ModelListPort for ReqwestChatClient {
     fn list_models(&self, request: ModelListRequest<'_>) -> Result<Vec<String>, ChatError> {
         let url = models_url(request.endpoint)?;
-        let api_key = request
-            .api_key
-            .map(SecretString::trimmed)
-            .filter(|key| !key.is_empty());
-        if api_key.is_some() && !allows_bearer_auth(&url) {
-            return Err(ChatError::InsecureEndpoint);
-        }
-        let mut builder = self.client.get(url).timeout(MODELS_TIMEOUT);
-        if let Some(api_key) = api_key {
-            builder = builder.header(AUTHORIZATION, format!("Bearer {api_key}"));
-        }
-        let response = builder.send().map_err(classify_transport_error)?;
-        let status = response.status();
-        if status.is_redirection() {
-            return Err(ChatError::InvalidEndpoint {
-                status: Some(status),
-            });
-        }
-        if !status.is_success() {
-            return Err(classify_status(status));
-        }
-        parse_model_ids(&read_body(response)?)
+        self.models_at(request, url)
     }
+}
+
+impl ReqwestChatClient {
+    fn complete_at(&self, request: ChatRequest<'_>, mut url: Url) -> Result<String, ChatError> {
+        let api = Api::for_endpoint(request.endpoint);
+        if api == Api::Claude {
+            url.set_path("/v1/messages");
+        }
+        let builder = self
+            .client
+            .post(url.clone())
+            .timeout(request.timeout)
+            .header(CONTENT_TYPE, "application/json")
+            .body(request_body(
+                request.endpoint,
+                request.model,
+                &request.messages,
+                request.max_tokens,
+            ));
+        let body = send(api.authorize(builder, &url, request.api_key)?)?;
+        if api == Api::Claude {
+            parse_claude(&body)
+        } else {
+            parse_completion(&body)
+        }
+    }
+
+    fn models_at(&self, request: ModelListRequest<'_>, url: Url) -> Result<Vec<String>, ChatError> {
+        let builder = self.client.get(url.clone()).timeout(MODELS_TIMEOUT);
+        let api = Api::for_endpoint(request.endpoint);
+        parse_model_ids(&send(api.authorize(builder, &url, request.api_key)?)?)
+    }
+}
+
+fn send(builder: RequestBuilder) -> Result<String, ChatError> {
+    let response = builder.send().map_err(classify_transport_error)?;
+    let status = response.status();
+    if status.is_redirection() {
+        return Err(ChatError::InvalidEndpoint {
+            status: Some(status),
+        });
+    }
+    if !status.is_success() {
+        return Err(classify_status(status));
+    }
+    read_body(response)
 }
 
 pub fn chat_completions_url(endpoint: &str) -> Result<Url, ChatError> {
@@ -196,7 +242,31 @@ fn is_loopback_host(host: &str) -> bool {
 
 /// The exact bytes sent to the provider, so callers can meter a request against
 /// their own character budget before building it.
-pub fn request_body(model: &str, messages: &[ChatMessage<'_>], max_tokens: Option<u32>) -> String {
+pub fn request_body(
+    endpoint: &str,
+    model: &str,
+    messages: &[ChatMessage<'_>],
+    max_tokens: Option<u32>,
+) -> String {
+    let api = Api::for_endpoint(endpoint);
+    if api == Api::Claude {
+        let mut body = serde_json::json!({
+            "model": model,
+            "max_tokens": max_tokens.unwrap_or(8192),
+            "messages": messages.iter().filter(|m|m.role==ChatRole::User)
+                .map(|m|serde_json::json!({"role":"user","content":m.content})).collect::<Vec<_>>(),
+        });
+        let system = messages
+            .iter()
+            .filter(|m| m.role == ChatRole::System)
+            .map(|m| m.content)
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if !system.is_empty() {
+            body["system"] = system.into();
+        }
+        return body.to_string();
+    }
     let messages = messages
         .iter()
         .map(|message| {
@@ -205,11 +275,19 @@ pub fn request_body(model: &str, messages: &[ChatMessage<'_>], max_tokens: Optio
         .collect::<Vec<_>>();
     let mut body = serde_json::json!({
         "model": model,
-        "temperature": 0,
         "messages": messages,
     });
-    if let (Some(max_tokens), Some(object)) = (max_tokens, body.as_object_mut()) {
-        object.insert("max_tokens".to_owned(), serde_json::json!(max_tokens));
+    // Some OpenAI reasoning models reject a fixed temperature.
+    if api == Api::Compatible {
+        body["temperature"] = 0.into();
+    }
+    if let Some(limit) = max_tokens {
+        let field = if api == Api::OpenAi {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        body[field] = limit.into();
     }
     body.to_string()
 }
@@ -227,6 +305,42 @@ fn read_body(response: Response) -> Result<String, ChatError> {
         return Err(ChatError::ResponseTooLarge);
     }
     String::from_utf8(body).map_err(|_| ChatError::ProviderResponseInvalid)
+}
+
+fn parse_claude(body: &str) -> Result<String, ChatError> {
+    #[derive(Deserialize)]
+    struct Message {
+        stop_reason: String,
+        content: Vec<Block>,
+    }
+    #[derive(Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Block {
+        Text {
+            text: String,
+        },
+        #[serde(other)]
+        Other,
+    }
+    let message: Message =
+        serde_json::from_str(body).map_err(|_| ChatError::ProviderResponseInvalid)?;
+    match message.stop_reason.as_str() {
+        "max_tokens" | "model_context_window_exceeded" => return Err(ChatError::OutputTruncated),
+        "end_turn" | "stop_sequence" => (),
+        _ => return Err(ChatError::ProviderResponseInvalid),
+    }
+    let text = message
+        .content
+        .into_iter()
+        .filter_map(|part| match part {
+            Block::Text { text } => Some(text),
+            Block::Other => None,
+        })
+        .collect::<String>();
+    if text.trim().is_empty() {
+        return Err(ChatError::ProviderResponseInvalid);
+    }
+    Ok(text.trim().to_owned())
 }
 
 fn parse_completion(body: &str) -> Result<String, ChatError> {

@@ -669,6 +669,7 @@ h1, h2, h3 {
   font-size: 14px;
   line-height: 1.8;
 }
+.record-view .transcript-row { grid-template-columns: minmax(0, 1fr); }
 .transcript-row:last-child { border-bottom: 0; }
 .transcript-row time {
   display: inline-flex;
@@ -867,8 +868,8 @@ h1, h2, h3 {
 .toggle-row input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .toggle-row i {
   position: relative;
-  width: 40px;
-  height: 22px;
+  width: 42px;
+  height: 24px;
   flex: 0 0 auto;
   border: 2px solid var(--memphis-border);
   border-radius: 999px;
@@ -876,19 +877,21 @@ h1, h2, h3 {
   transition: background-color 140ms ease;
 }
 .toggle-row i::after {
+  box-sizing: border-box;
   position: absolute;
-  top: 2px;
+  top: 50%;
   left: 2px;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border: 1.5px solid #111111;
   border-radius: 50%;
   background: #FFFFFF;
   content: "";
+  transform: translateY(-50%);
   transition: transform 140ms ease;
 }
 .toggle-row input:checked + i { background: var(--memphis-aqua); }
-.toggle-row input:checked + i::after { transform: translateX(18px); background: var(--memphis-yellow); }
+.toggle-row input:checked + i::after { transform: translate(18px, -50%); background: var(--memphis-yellow); }
 
 .range-field { display: grid; gap: 8px; min-width: 0; }
 .range-field > span { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12px; }
@@ -1222,6 +1225,7 @@ h1, h2, h3 {
   .transcript-control { min-width: 0; flex: 1 1 0; }
   .transcript-control select { width: 100%; min-width: 0; }
   .transcript-row { grid-template-columns: minmax(52px, auto) minmax(0, 1fr); gap: 9px; padding: 14px 0; font-size: 13px; }
+  .record-view .transcript-row { grid-template-columns: minmax(0, 1fr); }
   .transcript-row.bilingual .transcript-copy { grid-template-columns: minmax(0, 1fr); gap: 7px; }
   .transcript-translation { font-size: 12px; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1354,3 +1358,12 @@ h1, h2, h3 {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }
 }
+
+.fish-info, .fish-draft {
+  margin: 8px 0;
+  line-height: 1.55;
+  opacity: .76;
+  overflow-wrap: anywhere;
+}
+.fish-info { font-size: 12px; }
+.fish-draft { padding: 0 14px; white-space: pre-wrap; }
