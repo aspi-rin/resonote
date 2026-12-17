@@ -58,6 +58,8 @@ pub struct RecordingStatus {
     pub system_device: Option<String>,
     pub system_waveform: Vec<f32>,
     pub fish_draft: String,
+    pub fish_draft_interviewer: String,
+    pub fish_draft_me: String,
     pub transcription_error: Option<String>,
     pub vad_probability: f32,
 }
@@ -80,6 +82,8 @@ impl Default for RecordingStatus {
             system_device: None,
             system_waveform: vec![0.0; 48],
             fish_draft: String::new(),
+            fish_draft_interviewer: String::new(),
+            fish_draft_me: String::new(),
             transcription_error: None,
             vad_probability: 0.0,
         }

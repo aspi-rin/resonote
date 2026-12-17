@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Resonote",
+  "productName": "Resonote PP",
   "version": "0.4.0",
-  "identifier": "app.resonote.desktop",
+  "identifier": "app.resonote.pp",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -13,12 +13,12 @@
     "windows": [
       {
         "label": "main",
-        "title": "Resonote",
+        "title": "Resonote PP",
         "width": 380,
-        "height": 620,
+        "height": 760,
         "minWidth": 380,
         "maxWidth": 380,
-        "minHeight": 520,
+        "minHeight": 580,
         "resizable": true,
         "maximizable": false,
         "transparent": false,
@@ -39,8 +39,8 @@
       "icons/128x128@2x.png",
       "icons/icon.icns"
     ],
-    "longDescription": "A resource-conscious local recorder for microphone and system audio with on-device speech transcription.",
-    "shortDescription": "Local audio recording and transcription",
+    "longDescription": "Dedicated English interview copilot with dual-track live transcription, question extraction, Chinese translation, and English answer guidance.",
+    "shortDescription": "English interview live assistant",
     "targets": ["app", "dmg"],
     "macOS": {
       "minimumSystemVersion": "13.0"

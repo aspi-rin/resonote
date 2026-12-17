@@ -4,6 +4,7 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_TRANSCRIPTION_STATUS,
   EMPTY_GLOBAL_CONTEXT,
+  EMPTY_INTERVIEW_PREP,
   EMPTY_MEETING_CONTEXT,
   type AnalysisResult,
   type AppSettings,
@@ -256,7 +257,11 @@ export function scriptAppDefaults(options: AppScript = {}) {
   script("get_transcription_status", () => DEFAULT_TRANSCRIPTION_STATUS);
   script("list_recording_history", () => options.history ?? []);
   script("get_global_context", () => globalContext);
-  script("app_info", () => ({ version: "0.2.1-test" }));
+  script("get_interview_prep", () => structuredClone(EMPTY_INTERVIEW_PREP));
+  script("save_interview_prep", (args) => args.prep);
+  script("set_window_always_on_top", (args) => args.enabled);
+  script("set_window_stealth", (args) => args.enabled);
+  script("app_info", () => ({ version: "0.4.0-pp-test" }));
   script("get_session_transcript", () => options.transcript ?? null);
   script("get_session_translation", () => null);
   script("get_session_analysis", () => analysis);

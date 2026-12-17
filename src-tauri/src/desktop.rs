@@ -43,10 +43,10 @@ impl TrayController {
         let separator = PredefinedMenuItem::separator(app)?;
         let quit_item = MenuItem::with_id(app, MENU_QUIT, labels.quit, true, None::<&str>)?;
         let menu = Menu::with_items(app, &[&show_item, &toggle_item, &separator, &quit_item])?;
-        let mut builder = TrayIconBuilder::with_id("resonote-main")
+        let mut builder = TrayIconBuilder::with_id("resonote-pp-main")
             .menu(&menu)
             .show_menu_on_left_click(false)
-            .tooltip("Resonote")
+            .tooltip("Resonote PP")
             .on_menu_event(handle_menu_event)
             .on_tray_icon_event(|tray, event| {
                 if matches!(
@@ -240,18 +240,18 @@ impl TrayLabels {
     fn for_language(language: AppLanguage) -> Self {
         if language == AppLanguage::ZhCn {
             Self {
-                quit: "退出 Resonote",
+                quit: "退出 Resonote PP",
                 show: "显示主窗口",
-                start_recording: "开始录音",
+                start_recording: "开始面试录音",
                 starting: "正在启动…",
                 stop_recording: "停止并保存",
                 stopping: "正在停止…",
             }
         } else {
             Self {
-                quit: "Quit Resonote",
-                show: "Show Resonote",
-                start_recording: "Start Recording",
+                quit: "Quit Resonote PP",
+                show: "Show Resonote PP",
+                start_recording: "Start Interview",
                 starting: "Starting…",
                 stop_recording: "Stop and Save",
                 stopping: "Stopping…",
@@ -269,8 +269,8 @@ mod tests {
         let chinese = TrayLabels::for_language(AppLanguage::ZhCn);
         let english = TrayLabels::for_language(AppLanguage::EnUs);
 
-        assert_eq!(chinese.start_recording, "开始录音");
+        assert_eq!(chinese.start_recording, "开始面试录音");
         assert_eq!(chinese.stop_recording, "停止并保存");
-        assert_eq!(english.start_recording, "Start Recording");
+        assert_eq!(english.start_recording, "Start Interview");
     }
 }

@@ -10,7 +10,7 @@ use crate::{
     capture::{CaptureEvent, CaptureSource, CapturedAudio},
     settings::{AudioSettings, AudioSourceMode},
     storage::{RecordingArchive, SessionManifest},
-    transcription::TranscriptionService,
+    transcription::{TranscriptSpeaker, TranscriptionService},
     vad::{VadOutput, VoiceActivitySegmenter},
 };
 use crossbeam_channel::{Receiver, RecvTimeoutError};
@@ -303,14 +303,26 @@ pub(super) fn drain_ready(
             let count = microphone
                 .as_ref()
                 .map_or(0, |pipeline| pipeline.pending.len());
-            write_single(output, microphone, count, settings.microphone_gain)
+            write_single(
+                output,
+                microphone,
+                count,
+                settings.microphone_gain,
+                TranscriptSpeaker::Me,
+            )
         }
         AudioSourceMode::System => {
             if let Some(pipeline) = microphone {
                 pipeline.clear_pending();
             }
             let count = system.as_ref().map_or(0, |pipeline| pipeline.pending.len());
-            write_single(output, system, count, settings.system_gain)
+            write_single(
+                output,
+                system,
+                count,
+                settings.system_gain,
+                TranscriptSpeaker::Interviewer,
+            )
         }
         AudioSourceMode::Mixed => {
             let count = microphone
@@ -350,6 +362,7 @@ fn write_single(
     pipeline: &mut Option<SourcePipeline>,
     mut count: usize,
     gain: f32,
+    speaker: TranscriptSpeaker,
 ) -> Result<(), RecordingError> {
     let Some(pipeline) = pipeline.as_mut() else {
         return Ok(());
@@ -361,7 +374,7 @@ fn write_single(
             .into_iter()
             .map(|sample| (sample * gain).clamp(-1.0, 1.0))
             .collect();
-        output.write(&samples)?;
+        output.write_single_speaker(&samples, speaker)?;
         count -= take;
     }
     Ok(())
@@ -382,35 +395,42 @@ fn write_mixed(
     };
     while count > 0 {
         let take = count.min(MIX_CHUNK_SAMPLES);
+        let raw_mic = microphone.take(take);
+        let raw_sys = system.take(take);
         let mixed = mix_mono(
-            &microphone.take(take),
-            &system.take(take),
+            &raw_mic,
+            &raw_sys,
             settings.microphone_gain,
             settings.system_gain,
         );
-        output.write(&mixed)?;
+        let scaled_sys: Vec<f32> = raw_sys
+            .into_iter()
+            .map(|sample| (sample * settings.system_gain).clamp(-1.0, 1.0))
+            .collect();
+        let scaled_mic: Vec<f32> = raw_mic
+            .into_iter()
+            .map(|sample| (sample * settings.microphone_gain).clamp(-1.0, 1.0))
+            .collect();
+        output.write_dual(&mixed, &scaled_sys, &scaled_mic)?;
         count -= take;
     }
     Ok(())
 }
 
-pub(super) struct OutputRouter<'a> {
-    archive: &'a mut RecordingArchive,
-    session_directory: PathBuf,
-    session_id: String,
-    pub(super) status: Arc<RwLock<RecordingStatus>>,
-    pub(super) transcription: Option<Arc<TranscriptionService>>,
-    pub(super) transcription_config: Arc<RwLock<RecordingTranscriptionConfig>>,
+struct AsrLane {
+    speaker: TranscriptSpeaker,
     vad: Option<VoiceActivitySegmenter>,
     fish: Option<crate::fish::Stream>,
 }
 
-impl<'a> OutputRouter<'a> {
-    pub(super) fn new(
-        archive: &'a mut RecordingArchive,
-        transcription_config: Arc<RwLock<RecordingTranscriptionConfig>>,
-        transcription: Option<Arc<TranscriptionService>>,
-        status: Arc<RwLock<RecordingStatus>>,
+impl AsrLane {
+    fn new(
+        speaker: TranscriptSpeaker,
+        session_dir: &std::path::Path,
+        session_id: &str,
+        transcription_config: &Arc<RwLock<RecordingTranscriptionConfig>>,
+        transcription: &Option<Arc<TranscriptionService>>,
+        status: &Arc<RwLock<RecordingStatus>>,
         vad_model: Option<&std::path::Path>,
     ) -> Result<Self, RecordingError> {
         let transcription_settings = transcription_config
@@ -422,12 +442,13 @@ impl<'a> OutputRouter<'a> {
             .as_ref()
             .filter(|_| transcription_settings.fish_enabled)
             .map(|service| {
-                crate::fish::Stream::start(
-                    archive.session_dir().to_owned(),
-                    archive.manifest().session_id.clone(),
+                crate::fish::Stream::start_for_speaker(
+                    session_dir.to_owned(),
+                    session_id.to_owned(),
                     transcription_config.clone(),
                     service.clone(),
                     status.clone(),
+                    speaker,
                 )
             });
         let vad = vad_model
@@ -439,6 +460,44 @@ impl<'a> OutputRouter<'a> {
                 )
             })
             .transpose()?;
+        Ok(Self { speaker, vad, fish })
+    }
+
+    fn push(&mut self, samples: &[f32]) -> Option<VadOutput> {
+        if let Some(fish) = &mut self.fish {
+            fish.push(samples);
+        }
+        self.vad.as_mut().map(|vad| vad.push(samples))
+    }
+
+    fn finish(&mut self) -> Option<VadOutput> {
+        if let Some(fish) = self.fish.take() {
+            fish.finish();
+        }
+        self.vad.as_mut().map(|vad| vad.finish())
+    }
+}
+
+pub(super) struct OutputRouter<'a> {
+    archive: &'a mut RecordingArchive,
+    session_directory: PathBuf,
+    session_id: String,
+    pub(super) status: Arc<RwLock<RecordingStatus>>,
+    pub(super) transcription: Option<Arc<TranscriptionService>>,
+    pub(super) transcription_config: Arc<RwLock<RecordingTranscriptionConfig>>,
+    vad_model: Option<PathBuf>,
+    interviewer_lane: Option<AsrLane>,
+    me_lane: Option<AsrLane>,
+}
+
+impl<'a> OutputRouter<'a> {
+    pub(super) fn new(
+        archive: &'a mut RecordingArchive,
+        transcription_config: Arc<RwLock<RecordingTranscriptionConfig>>,
+        transcription: Option<Arc<TranscriptionService>>,
+        status: Arc<RwLock<RecordingStatus>>,
+        vad_model: Option<&std::path::Path>,
+    ) -> Result<Self, RecordingError> {
         Ok(Self {
             session_directory: archive.session_dir().to_path_buf(),
             session_id: archive.manifest().session_id.clone(),
@@ -446,8 +505,9 @@ impl<'a> OutputRouter<'a> {
             status,
             transcription,
             transcription_config,
-            vad,
-            fish,
+            vad_model: vad_model.map(PathBuf::from),
+            interviewer_lane: None,
+            me_lane: None,
         })
     }
 
@@ -455,7 +515,51 @@ impl<'a> OutputRouter<'a> {
         self.archive.include_source(source);
     }
 
+    fn push_lane(
+        &mut self,
+        speaker: TranscriptSpeaker,
+        samples: &[f32],
+    ) -> Result<(), RecordingError> {
+        if self.transcription.is_none() && self.vad_model.is_none() {
+            return Ok(());
+        }
+        let lane_slot = match speaker {
+            TranscriptSpeaker::Interviewer | TranscriptSpeaker::Unknown => {
+                &mut self.interviewer_lane
+            }
+            TranscriptSpeaker::Me => &mut self.me_lane,
+        };
+        if lane_slot.is_none() {
+            *lane_slot = Some(AsrLane::new(
+                speaker,
+                &self.session_directory,
+                &self.session_id,
+                &self.transcription_config,
+                &self.transcription,
+                &self.status,
+                self.vad_model.as_deref(),
+            )?);
+        }
+        let vad_output = lane_slot
+            .as_mut()
+            .expect("asr lane initialized")
+            .push(samples);
+        if let Some(output) = vad_output {
+            self.handle_vad_output(output, speaker)?;
+        }
+        Ok(())
+    }
+
+    #[allow(dead_code)]
     pub(super) fn write(&mut self, samples: &[f32]) -> Result<(), RecordingError> {
+        self.write_single_speaker(samples, TranscriptSpeaker::Unknown)
+    }
+
+    pub(super) fn write_single_speaker(
+        &mut self,
+        samples: &[f32],
+        speaker: TranscriptSpeaker,
+    ) -> Result<(), RecordingError> {
         {
             let mut current = self
                 .status
@@ -466,28 +570,50 @@ impl<'a> OutputRouter<'a> {
                 .saturating_add(samples.len() as u64);
         }
         self.archive.append(samples)?;
-        if let Some(fish) = &mut self.fish {
-            fish.push(samples);
+        self.push_lane(speaker, samples)?;
+        Ok(())
+    }
+
+    pub(super) fn write_dual(
+        &mut self,
+        mixed: &[f32],
+        system_samples: &[f32],
+        mic_samples: &[f32],
+    ) -> Result<(), RecordingError> {
+        {
+            let mut current = self
+                .status
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            current.captured_samples = current.captured_samples.saturating_add(mixed.len() as u64);
         }
-        if let Some(vad) = self.vad.as_mut() {
-            let output = vad.push(samples);
-            self.handle_vad_output(output)?;
-        }
+        self.archive.append(mixed)?;
+        self.push_lane(TranscriptSpeaker::Interviewer, system_samples)?;
+        self.push_lane(TranscriptSpeaker::Me, mic_samples)?;
         Ok(())
     }
 
     pub(super) fn finish(&mut self) -> Result<(), RecordingError> {
-        if let Some(fish) = self.fish.take() {
-            fish.finish();
+        if let Some(mut lane) = self.interviewer_lane.take() {
+            let speaker = lane.speaker;
+            if let Some(output) = lane.finish() {
+                self.handle_vad_output(output, speaker)?;
+            }
         }
-        if let Some(vad) = self.vad.as_mut() {
-            let output = vad.finish();
-            self.handle_vad_output(output)?;
+        if let Some(mut lane) = self.me_lane.take() {
+            let speaker = lane.speaker;
+            if let Some(output) = lane.finish() {
+                self.handle_vad_output(output, speaker)?;
+            }
         }
         Ok(())
     }
 
-    fn handle_vad_output(&mut self, output: VadOutput) -> Result<(), RecordingError> {
+    fn handle_vad_output(
+        &mut self,
+        output: VadOutput,
+        speaker: TranscriptSpeaker,
+    ) -> Result<(), RecordingError> {
         self.status
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -499,12 +625,13 @@ impl<'a> OutputRouter<'a> {
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .clone();
-                if let Err(error) = transcription.enqueue(
+                if let Err(error) = transcription.enqueue_for_speaker(
                     &self.session_directory,
                     &self.session_id,
                     &segment,
                     &config.transcription,
                     &config.translation,
+                    speaker,
                 ) {
                     self.report_transcription_error(error.to_string());
                 }

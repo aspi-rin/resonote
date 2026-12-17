@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { format, type TranslationKey, type translator } from "./i18n";
-import { Icon, isTauri, NumberField, SelectField, SettingsSection, TextField, formatClock } from "./ui";
+import { Icon, isTauri, NumberField, SelectField, SettingsSection, TextField, Toggle, formatClock } from "./ui";
 import {
   EMPTY_GLOBAL_CONTEXT,
   EMPTY_MEETING_CONTEXT,
@@ -403,9 +403,29 @@ export function ProviderErrorNote({ error, state }: { error: string | null; stat
   return <p class="provider-status-note failed" role="alert"><i />{error}</p>;
 }
 
+export function fastModeSpec(endpoint: string): { supported: true; param: string; note: string } | { supported: false } {
+  const normalized = normalizeEndpoint(endpoint).replace(/\/chat\/completions$/, "");
+  if (normalized === "https://api.openai.com/v1") {
+    return {
+      supported: true,
+      param: 'service_tier: "fast"',
+      note: "优先调度低延迟集群，适合面试实时出字（按 Fast 费率计费）。",
+    };
+  }
+  if (normalized === "https://api.anthropic.com/v1") {
+    return {
+      supported: true,
+      param: 'speed: "fast"',
+      note: "最高约 2.5× 出字速率，独立限流池（按 Fast 费率计费）。",
+    };
+  }
+  return { supported: false };
+}
+
 export function MeetingNotesProviderSection({ action, blocked, fetch, fetchBlocked, keys, settings, status, t, update }: { action: ComponentChildren; blocked: boolean; fetch: ProviderFetchProps; fetchBlocked: boolean; keys: ProviderKeyProps; settings: AppSettings; status: ComponentChildren; t: Translate; update: (mutate: (next: AppSettings) => void) => void }) {
+  const fastSpec = fastModeSpec(settings.meetingNotes.endpoint);
   return <SettingsSection action={action} icon="chat" title={t("meetingNotesProvider")}>
-    <p class="section-note">{t("meetingNotesProviderHint")}</p>
+    <p class="section-note">负责从实时英文对话流提取面试官问题、翻译为中文，并生成英文作答提示。</p>
     <div class="form-grid">
       <ProviderEndpointFields disabled={keys.locked} endpoint={settings.meetingNotes.endpoint} endpointLabel={t("meetingNotesEndpoint")} t={t} onEndpoint={(value, preset) => keys.changeEndpoint("meetingNotes", value, preset)} />
       <ProviderModelField endpoint={settings.meetingNotes.endpoint} fetch={fetch} fetchBlocked={fetchBlocked} label={t("meetingNotesModel")} provider="meetingNotes" t={t} value={settings.meetingNotes.model} onChange={(value) => update((next) => { next.meetingNotes.model = value; })} />
@@ -413,9 +433,15 @@ export function MeetingNotesProviderSection({ action, blocked, fetch, fetchBlock
     </div>
     <EndpointWarning blocked={blocked} endpoint={settings.meetingNotes.endpoint} t={t} />
     {status}
-    <details class="advanced-settings">
+    <details class="advanced-settings" open>
       <summary>{t("advancedSettings")}</summary>
       <div class="form-grid">
+        {fastSpec.supported
+          ? <div class="fast-mode-panel">
+              <Toggle label="⚡ Fast Mode（快速推理）" checked={settings.meetingNotes.fastMode} onChange={(checked) => update((next) => { next.meetingNotes.fastMode = checked; })} />
+              <p class="fast-mode-meta">发送 <code>{fastSpec.param}</code>，{fastSpec.note}</p>
+            </div>
+          : <div class="fast-mode-panel unsupported">当前供应商 / 模型暂不支持官方 Fast Mode 参数。</div>}
         <NumberField label={t("maxInputCharacters")} max={200_000} min={8_000} value={settings.meetingNotes.maxInputCharacters} onChange={(value) => update((next) => { next.meetingNotes.maxInputCharacters = value; })} />
         <NumberField label={t("requestTimeoutSeconds")} max={900} min={30} value={settings.meetingNotes.requestTimeoutSeconds} onChange={(value) => update((next) => { next.meetingNotes.requestTimeoutSeconds = value; })} />
       </div>

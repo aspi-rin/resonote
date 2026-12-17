@@ -36,7 +36,7 @@ mod document;
 
 pub use document::{
     TranscriptDocument, TranscriptDocumentStatus, TranscriptSegment, TranscriptSegmentStatus,
-    TranscriptSegmentUpdate, TranscriptionPhase, TranscriptionStatus,
+    TranscriptSegmentUpdate, TranscriptSpeaker, TranscriptionPhase, TranscriptionStatus,
 };
 use document::{
     asr_language, collect_documents, is_retryable, load_document, sample_to_ms, save_document,
@@ -120,16 +120,37 @@ impl TranscriptionService {
         settings: &TranscriptionSettings,
         translation: &TranslationSnapshot,
     ) -> Result<TranscriptSegment, TranscriptionError> {
-        self.store_segment(
+        self.enqueue_for_speaker(
+            session_dir,
+            session_id,
+            segment,
+            settings,
+            translation,
+            TranscriptSpeaker::Unknown,
+        )
+    }
+
+    pub fn enqueue_for_speaker(
+        &self,
+        session_dir: &Path,
+        session_id: &str,
+        segment: &SpeechSegment,
+        settings: &TranscriptionSettings,
+        translation: &TranslationSnapshot,
+        speaker: TranscriptSpeaker,
+    ) -> Result<TranscriptSegment, TranscriptionError> {
+        self.store_segment_for_speaker(
             session_dir,
             session_id,
             segment,
             settings,
             translation,
             None,
+            speaker,
         )
     }
 
+    #[allow(dead_code)]
     pub(crate) fn store_segment(
         &self,
         session_dir: &Path,
@@ -138,6 +159,28 @@ impl TranscriptionService {
         settings: &TranscriptionSettings,
         translation: &TranslationSnapshot,
         committed: Option<(String, String)>,
+    ) -> Result<TranscriptSegment, TranscriptionError> {
+        self.store_segment_for_speaker(
+            session_dir,
+            session_id,
+            segment,
+            settings,
+            translation,
+            committed,
+            TranscriptSpeaker::Unknown,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn store_segment_for_speaker(
+        &self,
+        session_dir: &Path,
+        session_id: &str,
+        segment: &SpeechSegment,
+        settings: &TranscriptionSettings,
+        translation: &TranslationSnapshot,
+        committed: Option<(String, String)>,
+        speaker: TranscriptSpeaker,
     ) -> Result<TranscriptSegment, TranscriptionError> {
         let lock = self.inner.document_lock(session_dir);
         let document_guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -196,6 +239,7 @@ impl TranscriptionService {
             error: None,
             id,
             peak_probability: segment.peak_probability,
+            speaker,
             start_ms: sample_to_ms(segment.start_sample),
             status: TranscriptSegmentStatus::Pending,
             text: String::new(),

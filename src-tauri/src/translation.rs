@@ -454,6 +454,7 @@ fn translate_text(
     Ok(chat.complete(ChatRequest {
         api_key: api_key.as_ref(),
         endpoint: &document.endpoint,
+        fast_mode: false,
         max_tokens: None,
         messages: vec![
             ChatMessage {
@@ -658,6 +659,7 @@ mod tests {
                     desktop: defaults.desktop,
                     meeting_notes: MeetingNotesSettingsWithoutSecrets {
                         endpoint: defaults.meeting_notes.endpoint,
+                        fast_mode: defaults.meeting_notes.fast_mode,
                         max_input_characters: defaults.meeting_notes.max_input_characters,
                         model: defaults.meeting_notes.model,
                         request_timeout_seconds: defaults.meeting_notes.request_timeout_seconds,

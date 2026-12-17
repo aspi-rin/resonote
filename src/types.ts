@@ -42,6 +42,7 @@ export interface AppSettings {
     theme: ThemeMode;
   };
   meetingNotes: ProviderSettingsView & {
+    fastMode: boolean;
     maxInputCharacters: number;
     requestTimeoutSeconds: number;
   };
@@ -82,6 +83,8 @@ export interface TestProviderSettingsRequest {
 
 export interface RecordingStatus {
   fishDraft?: string;
+  fishDraftInterviewer?: string;
+  fishDraftMe?: string;
   audioSource: AudioSourceMode;
   capturedSamples: number;
   elapsedMs: number;
@@ -112,6 +115,8 @@ export interface ModelDownloadStatus {
 export type TranscriptSegmentStatus = "pending" | "processing" | "complete" | "failed";
 export type TranscriptDocumentStatus = "pending" | "processing" | "complete" | "partial";
 
+export type TranscriptSpeaker = "interviewer" | "me" | "unknown";
+
 export interface TranscriptSegment {
   attempts: number;
   audioFile: string;
@@ -120,6 +125,7 @@ export interface TranscriptSegment {
   error: string | null;
   id: number;
   peakProbability: number;
+  speaker?: TranscriptSpeaker;
   startMs: number;
   status: TranscriptSegmentStatus;
   text: string;
@@ -546,6 +552,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     apiKey: "",
     apiKeyConfigured: false,
     endpoint: "http://127.0.0.1:8000/v1",
+    fastMode: true,
     maxInputCharacters: 48_000,
     model: "",
     requestTimeoutSeconds: 180,
@@ -644,4 +651,67 @@ export const DEFAULT_TRANSCRIPTION_STATUS: TranscriptionStatus = {
   modelLoaded: false,
   pendingSegments: 0,
   phase: "idle",
+};
+
+export type InterviewAnswerStyle = "bullets" | "spoken" | "concise";
+export type InterviewTrigger = "auto" | "manual";
+
+export interface PrepQaItem {
+  id: string;
+  tag: string;
+  question: string;
+  questionZh: string;
+  answer: string;
+}
+
+export interface InterviewPrepDocument {
+  schemaVersion: number;
+  qaItems: PrepQaItem[];
+  resumeText: string;
+  includeResume: boolean;
+  jdTitle: string;
+  jdBody: string;
+  defaultStyle: InterviewAnswerStyle;
+  autoExtract: boolean;
+  updatedAt: string;
+}
+
+export interface InterviewTurn {
+  id: number;
+  speaker: TranscriptSpeaker;
+  text: string;
+}
+
+export interface InterviewAssistRequest {
+  turns: InterviewTurn[];
+  focusTurnId: number | null;
+  trigger: InterviewTrigger;
+  previousQuestionEn: string | null;
+}
+
+export interface InterviewAssistResponse {
+  hasQuestion: boolean;
+  questionEn: string;
+  questionZh: string;
+  matchedQaId: string | null;
+  matchedQaLabel: string | null;
+  bullets: string[];
+  shortBullets: string[];
+  spoken: string;
+  latencyMs: number;
+  fastModeUsed: boolean;
+  model: string;
+  focusTurnId: number | null;
+}
+
+export const EMPTY_INTERVIEW_PREP: InterviewPrepDocument = {
+  schemaVersion: 1,
+  qaItems: [],
+  resumeText: "",
+  includeResume: true,
+  jdTitle: "",
+  jdBody: "",
+  defaultStyle: "bullets",
+  autoExtract: true,
+  updatedAt: "",
 };

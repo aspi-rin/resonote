@@ -35,6 +35,7 @@ struct ProviderCredentials {
 
 struct ProviderProbe {
     credentials: ProviderCredentials,
+    fast_mode: bool,
     model: String,
     timeout: Duration,
 }
@@ -52,6 +53,7 @@ pub fn test_provider(
     chat.complete(ChatRequest {
         api_key: probe.credentials.api_key.as_ref(),
         endpoint: &probe.credentials.endpoint,
+        fast_mode: probe.fast_mode,
         max_tokens: None,
         messages: vec![ChatMessage {
             content: PROBE_MESSAGE,
@@ -101,6 +103,7 @@ fn probe_for(
             }
             Ok(ProviderProbe {
                 credentials,
+                fast_mode: notes.fast_mode,
                 model: notes.model.trim().to_owned(),
                 timeout: Duration::from_secs(u64::from(notes.request_timeout_seconds)),
             })
@@ -114,6 +117,7 @@ fn probe_for(
             }
             Ok(ProviderProbe {
                 credentials,
+                fast_mode: false,
                 model: model.to_owned(),
                 timeout: TRANSLATION_TIMEOUT,
             })

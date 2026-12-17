@@ -305,6 +305,7 @@ fn setup(options: Setup) -> Fixture {
                 desktop: defaults.desktop,
                 meeting_notes: MeetingNotesSettingsWithoutSecrets {
                     endpoint: options.endpoint.clone(),
+                    fast_mode: true,
                     max_input_characters: options.budget,
                     model: "local-model".to_owned(),
                     request_timeout_seconds: options.request_timeout_seconds,
@@ -496,6 +497,7 @@ fn transcript(texts: &[String]) -> TranscriptDocument {
                     error: None,
                     id,
                     peak_probability: 0.9,
+                    speaker: crate::transcription::TranscriptSpeaker::Unknown,
                     start_ms: u64::from(id) * 1_000,
                     status: TranscriptSegmentStatus::Complete,
                     text: text.clone(),
@@ -1124,6 +1126,7 @@ fn recovery_fails_a_run_whose_provider_changed() {
                 desktop: defaults.desktop,
                 meeting_notes: MeetingNotesSettingsWithoutSecrets {
                     endpoint: "https://moved.example/v1".to_owned(),
+                    fast_mode: true,
                     max_input_characters: 8_000,
                     model: "local-model".to_owned(),
                     request_timeout_seconds: 180,

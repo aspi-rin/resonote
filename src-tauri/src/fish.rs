@@ -2,7 +2,7 @@
 //! channel. Network backpressure must never stall capture or the local archive.
 use crate::{
     recording::{RecordingStatus, RecordingTranscriptionConfig},
-    transcription::TranscriptionService,
+    transcription::{TranscriptSpeaker, TranscriptionService},
     vad::SpeechSegment,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -36,6 +36,7 @@ struct Session {
     id: String,
     config: Arc<RwLock<RecordingTranscriptionConfig>>,
     service: Arc<TranscriptionService>,
+    speaker: TranscriptSpeaker,
     status: Status,
 }
 
@@ -47,12 +48,24 @@ pub(crate) struct Stream {
     status: Status,
 }
 impl Stream {
+    #[allow(dead_code)]
     pub fn start(
         dir: PathBuf,
         id: String,
         config: Arc<RwLock<RecordingTranscriptionConfig>>,
         service: Arc<TranscriptionService>,
         status: Status,
+    ) -> Self {
+        Self::start_for_speaker(dir, id, config, service, status, TranscriptSpeaker::Unknown)
+    }
+
+    pub fn start_for_speaker(
+        dir: PathBuf,
+        id: String,
+        config: Arc<RwLock<RecordingTranscriptionConfig>>,
+        service: Arc<TranscriptionService>,
+        status: Status,
+        speaker: TranscriptSpeaker,
     ) -> Self {
         let (tx, rx) = mpsc::channel(250);
         let (stop, stopping) = oneshot::channel();
@@ -61,6 +74,7 @@ impl Stream {
             id,
             config,
             service,
+            speaker,
             status: status.clone(),
         };
         let thread = thread::Builder::new()
@@ -79,7 +93,14 @@ impl Stream {
                     }
                 }));
                 let mut state = session.status.write().unwrap_or_else(|e| e.into_inner());
-                state.fish_draft.clear();
+                match session.speaker {
+                    TranscriptSpeaker::Interviewer => state.fish_draft_interviewer.clear(),
+                    TranscriptSpeaker::Me => state.fish_draft_me.clear(),
+                    TranscriptSpeaker::Unknown => state.fish_draft.clear(),
+                }
+                if state.fish_draft_interviewer.is_empty() && state.fish_draft_me.is_empty() {
+                    state.fish_draft.clear();
+                }
                 if let Err(error) = result {
                     state.transcription_error = Some(error.into());
                 }
@@ -171,10 +192,10 @@ fn hints(language: &str) -> Vec<&'static str> {
         _ => vec![],
     }
 }
-fn config(language: &str) -> Value {
+fn config(language: &str, diarize: bool) -> Value {
     json!({"type":"config","audio":{"format":"pcm_s16le","sample_rate":16000,"channels":1},
            "turn_detection":{"mode":"vad","silence_timeout_ms":700},
-           "results":{"drafts":true,"diarize":true,"speaker_turns":true,"ignore_timestamps":false,"vad_events":true},
+           "results":{"drafts":true,"diarize":diarize,"speaker_turns":diarize,"ignore_timestamps":false,"vad_events":true},
            "language_hints":hints(language)})
 }
 fn transcript(event: &Value) -> String {
@@ -331,22 +352,27 @@ impl Session {
                     .or_else(|| event["language_code"].as_str())
                     .unwrap_or_default();
                 self.service
-                    .store_segment(
+                    .store_segment_for_speaker(
                         &self.dir,
                         &self.id,
                         &segment,
                         &cfg.transcription,
                         &cfg.translation,
                         Some((text, language.into())),
+                        self.speaker,
                     )
                     .map_err(|_| "Could not save Fish Audio transcript.")?;
             }
             p.last_commit = Some(index);
         }
-        self.status
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .fish_draft = p.drafts.values().cloned().collect::<Vec<_>>().join("\n");
+        let draft = p.drafts.values().cloned().collect::<Vec<_>>().join("\n");
+        let mut state = self.status.write().unwrap_or_else(|e| e.into_inner());
+        match self.speaker {
+            TranscriptSpeaker::Interviewer => state.fish_draft_interviewer = draft.clone(),
+            TranscriptSpeaker::Me => state.fish_draft_me = draft.clone(),
+            TranscriptSpeaker::Unknown => {}
+        }
+        state.fish_draft = draft;
         Ok(())
     }
     async fn run<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
@@ -355,7 +381,8 @@ impl Session {
         mut rx: mpsc::Receiver<Vec<f32>>,
     ) -> Result<()> {
         let mut language = self.language();
-        send(&mut ws, encode(config(&language))?).await?;
+        let diarize = self.speaker == TranscriptSpeaker::Unknown;
+        send(&mut ws, encode(config(&language, diarize))?).await?;
         let mut started = false;
         let mut draining = false;
         let mut deadline = Instant::now() + Duration::from_secs(8);

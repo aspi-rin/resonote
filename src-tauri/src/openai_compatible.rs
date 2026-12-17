@@ -49,12 +49,21 @@ pub struct ChatMessage<'a> {
 pub struct ChatRequest<'a> {
     pub api_key: Option<&'a SecretString>,
     pub endpoint: &'a str,
+    /// When true, sends provider-native fast-inference parameters on supported
+    /// official endpoints (`service_tier: "fast"` on OpenAI, `speed: "fast"` on
+    /// Claude). Ignored on endpoints that do not define a Fast Mode parameter.
+    pub fast_mode: bool,
     /// `None` leaves the provider default in place; `Some` pins an explicit
     /// output ceiling for callers whose prompts expect a long reply.
     pub max_tokens: Option<u32>,
     pub messages: Vec<ChatMessage<'a>>,
     pub model: &'a str,
     pub timeout: Duration,
+}
+
+/// Returns true when the endpoint supports an official Fast Mode parameter.
+pub fn endpoint_supports_fast_mode(endpoint: &str) -> bool {
+    matches!(Api::for_endpoint(endpoint), Api::OpenAi | Api::Claude)
 }
 
 /// Never derives Serialize or Debug: it borrows a secret.
@@ -151,22 +160,38 @@ impl ReqwestChatClient {
         if api == Api::Claude {
             url.set_path("/v1/messages");
         }
-        let builder = self
-            .client
-            .post(url.clone())
-            .timeout(request.timeout)
-            .header(CONTENT_TYPE, "application/json")
-            .body(request_body(
-                request.endpoint,
-                request.model,
-                &request.messages,
-                request.max_tokens,
-            ));
-        let body = send(api.authorize(builder, &url, request.api_key)?)?;
-        if api == Api::Claude {
-            parse_claude(&body)
-        } else {
-            parse_completion(&body)
+        let send_once = |fast_mode: bool| -> Result<String, ChatError> {
+            let builder = self
+                .client
+                .post(url.clone())
+                .timeout(request.timeout)
+                .header(CONTENT_TYPE, "application/json")
+                .body(request_body_with_fast(
+                    request.endpoint,
+                    request.model,
+                    &request.messages,
+                    request.max_tokens,
+                    fast_mode,
+                ));
+            let body = send(api.authorize(builder, &url, request.api_key)?)?;
+            if api == Api::Claude {
+                parse_claude(&body)
+            } else {
+                parse_completion(&body)
+            }
+        };
+        let use_fast = request.fast_mode && matches!(api, Api::OpenAi | Api::Claude);
+        match send_once(use_fast) {
+            Err(ChatError::InvalidEndpoint {
+                status: Some(StatusCode::BAD_REQUEST),
+            }) if use_fast => {
+                tracing::warn!(
+                    model = request.model,
+                    "provider rejected fast mode with HTTP 400; retrying in standard mode"
+                );
+                send_once(false)
+            }
+            other => other,
         }
     }
 
@@ -248,6 +273,16 @@ pub fn request_body(
     messages: &[ChatMessage<'_>],
     max_tokens: Option<u32>,
 ) -> String {
+    request_body_with_fast(endpoint, model, messages, max_tokens, false)
+}
+
+pub fn request_body_with_fast(
+    endpoint: &str,
+    model: &str,
+    messages: &[ChatMessage<'_>],
+    max_tokens: Option<u32>,
+    fast_mode: bool,
+) -> String {
     let api = Api::for_endpoint(endpoint);
     if api == Api::Claude {
         let mut body = serde_json::json!({
@@ -265,6 +300,9 @@ pub fn request_body(
         if !system.is_empty() {
             body["system"] = system.into();
         }
+        if fast_mode {
+            body["speed"] = "fast".into();
+        }
         return body.to_string();
     }
     let messages = messages
@@ -280,6 +318,9 @@ pub fn request_body(
     // Some OpenAI reasoning models reject a fixed temperature.
     if api == Api::Compatible {
         body["temperature"] = 0.into();
+    }
+    if fast_mode && api == Api::OpenAi {
+        body["service_tier"] = "fast".into();
     }
     if let Some(limit) = max_tokens {
         let field = if api == Api::OpenAi {

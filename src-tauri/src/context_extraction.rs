@@ -147,6 +147,7 @@ fn complete<T: DeserializeOwned>(
         .complete(ChatRequest {
             api_key: settings.bound_key(),
             endpoint: &settings.endpoint,
+            fast_mode: settings.fast_mode,
             max_tokens: None,
             messages: chat_messages(system, user),
             model,

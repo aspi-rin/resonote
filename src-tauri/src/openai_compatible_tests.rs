@@ -13,6 +13,7 @@ fn complete(endpoint: &str, api_key: Option<&SecretString>) -> Result<String, Ch
     ReqwestChatClient::new().unwrap().complete(ChatRequest {
         api_key,
         endpoint,
+        fast_mode: false,
         max_tokens: None,
         messages: vec![ChatMessage {
             content: "你好",
@@ -272,6 +273,7 @@ fn sends_the_pinned_output_ceiling_and_surfaces_the_truncation() {
         .complete(ChatRequest {
             api_key: None,
             endpoint: &endpoint,
+            fast_mode: false,
             max_tokens: Some(8_192),
             messages: vec![ChatMessage {
                 content: "你好",
@@ -484,6 +486,7 @@ fn scripted_client_replays_results_in_call_order() {
             client.complete(ChatRequest {
                 api_key: Some(&key),
                 endpoint: "http://127.0.0.1:8000/v1",
+                fast_mode: false,
                 max_tokens: None,
                 messages: vec![ChatMessage {
                     content,
@@ -533,6 +536,7 @@ fn official_services_use_their_own_wire_formats_for_notes_and_translation() {
             let request = ChatRequest {
                 endpoint,
                 api_key: Some(&key),
+                fast_mode: false,
                 model,
                 timeout: Duration::from_secs(2),
                 max_tokens: limit,
@@ -656,5 +660,47 @@ fn custom_hosts_keep_the_compatible_protocol_even_with_claude_model_names() {
             request_body(endpoint, "claude-haiku-4-5", &[], Some(300))
                 .contains("\"temperature\":0")
         );
+    }
+}
+
+#[test]
+fn fast_mode_sets_vendor_specific_parameters_only_on_supported_endpoints() {
+    let messages = vec![ChatMessage {
+        role: ChatRole::User,
+        content: "hello",
+    }];
+    let openai: serde_json::Value = serde_json::from_str(&request_body_with_fast(
+        "https://api.openai.com/v1",
+        "gpt-6.2-sol",
+        &messages,
+        None,
+        true,
+    ))
+    .unwrap();
+    assert_eq!(openai["service_tier"], "fast");
+    assert!(openai.get("speed").is_none());
+
+    let claude: serde_json::Value = serde_json::from_str(&request_body_with_fast(
+        "https://api.anthropic.com/v1",
+        "claude-opus-5-5",
+        &messages,
+        Some(512),
+        true,
+    ))
+    .unwrap();
+    assert_eq!(claude["speed"], "fast");
+    assert!(claude.get("service_tier").is_none());
+
+    for endpoint in ["https://api.deepseek.com/v1", "http://127.0.0.1:8000/v1"] {
+        let compat: serde_json::Value = serde_json::from_str(&request_body_with_fast(
+            endpoint,
+            "deepseek-chat",
+            &messages,
+            None,
+            true,
+        ))
+        .unwrap();
+        assert!(compat.get("service_tier").is_none());
+        assert!(compat.get("speed").is_none());
     }
 }

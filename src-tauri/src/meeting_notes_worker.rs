@@ -509,6 +509,7 @@ fn request_with_retry_inner<T>(
         let answer = inner.chat.complete(ChatRequest {
             api_key: ticket.api_key.as_ref(),
             endpoint: &provider.endpoint,
+            fast_mode: false,
             max_tokens,
             messages: chat_messages(request.system, request.user),
             model: &provider.model,

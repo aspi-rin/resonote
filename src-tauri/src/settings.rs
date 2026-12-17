@@ -203,12 +203,18 @@ impl TranslationSettings {
     }
 }
 
+fn default_fast_mode() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MeetingNotesSettings {
     pub api_key: SecretString,
     pub api_key_endpoint: String,
     pub endpoint: String,
+    #[serde(default = "default_fast_mode")]
+    pub fast_mode: bool,
     pub max_input_characters: u32,
     pub model: String,
     pub request_timeout_seconds: u32,
@@ -221,6 +227,7 @@ impl Default for MeetingNotesSettings {
             api_key: SecretString::default(),
             api_key_endpoint: String::new(),
             endpoint: "http://127.0.0.1:8000/v1".to_owned(),
+            fast_mode: true,
             max_input_characters: 48_000,
             model: String::new(),
             request_timeout_seconds: 180,
@@ -330,6 +337,7 @@ pub struct TranslationSettingsView {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeetingNotesSettingsView {
+    pub fast_mode: bool,
     pub max_input_characters: u32,
     #[serde(flatten)]
     pub provider: ProviderSettingsView,
@@ -360,6 +368,8 @@ pub struct TranslationSettingsWithoutSecrets {
 #[serde(rename_all = "camelCase")]
 pub struct MeetingNotesSettingsWithoutSecrets {
     pub endpoint: String,
+    #[serde(default = "default_fast_mode")]
+    pub fast_mode: bool,
     pub max_input_characters: u32,
     pub model: String,
     pub request_timeout_seconds: u32,
@@ -411,6 +421,7 @@ impl AppSettings {
             audio: self.audio.clone(),
             desktop: self.desktop.clone(),
             meeting_notes: MeetingNotesSettingsView {
+                fast_mode: self.meeting_notes.fast_mode,
                 max_input_characters: self.meeting_notes.max_input_characters,
                 provider: provider_view(
                     &self.meeting_notes.endpoint,
@@ -452,6 +463,7 @@ impl AppSettings {
         self.transcription.endpoint = self.transcription.endpoint.trim().to_owned();
         self.transcription.model_id = self.transcription.model_id.trim().to_owned();
         self.meeting_notes.endpoint = incoming.meeting_notes.endpoint.trim().to_owned();
+        self.meeting_notes.fast_mode = incoming.meeting_notes.fast_mode;
         self.meeting_notes.max_input_characters = incoming.meeting_notes.max_input_characters;
         self.meeting_notes.model = incoming.meeting_notes.model.trim().to_owned();
         self.meeting_notes.request_timeout_seconds = incoming.meeting_notes.request_timeout_seconds;
@@ -860,6 +872,7 @@ mod tests {
             desktop: settings.desktop.clone(),
             meeting_notes: MeetingNotesSettingsWithoutSecrets {
                 endpoint: settings.meeting_notes.endpoint.clone(),
+                fast_mode: settings.meeting_notes.fast_mode,
                 max_input_characters: settings.meeting_notes.max_input_characters,
                 model: settings.meeting_notes.model.clone(),
                 request_timeout_seconds: settings.meeting_notes.request_timeout_seconds,

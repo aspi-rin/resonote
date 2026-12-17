@@ -57,6 +57,15 @@ pub enum TranscriptSegmentStatus {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TranscriptSpeaker {
+    Interviewer,
+    Me,
+    #[default]
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptSegment {
@@ -67,6 +76,8 @@ pub struct TranscriptSegment {
     pub error: Option<String>,
     pub id: u32,
     pub peak_probability: f32,
+    #[serde(default)]
+    pub speaker: TranscriptSpeaker,
     pub start_ms: u64,
     pub status: TranscriptSegmentStatus,
     pub text: String,

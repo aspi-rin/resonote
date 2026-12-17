@@ -13,6 +13,7 @@ pub mod capture;
 pub mod context_extraction;
 pub mod desktop;
 pub mod history;
+pub mod interview;
 pub mod meeting_notes;
 pub mod meeting_notes_document;
 pub mod meeting_notes_pipeline;
@@ -30,6 +31,10 @@ pub mod vad;
 
 use context_extraction::ExtractContextRequest;
 use history::{HistoryEntry, HistoryService, HistoryWorkers};
+use interview::{
+    InterviewAssistRequest, InterviewAssistResponse, InterviewPrepDocument, InterviewPrepStore,
+    PrepQaItem,
+};
 use meeting_notes::{
     CancelRequest, GenerateRequest, MeetingNotesService, MeetingNotesStatusEvent, RetryRequest,
 };
@@ -63,9 +68,78 @@ struct AppInfo {
 #[tauri::command]
 fn app_info() -> AppInfo {
     AppInfo {
-        name: "Resonote",
+        name: "Resonote PP",
         version: env!("CARGO_PKG_VERSION"),
     }
+}
+
+#[tauri::command]
+fn set_window_always_on_top(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not found".to_owned())?;
+    window
+        .set_always_on_top(enabled)
+        .map_err(|error| error.to_string())?;
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn set_window_stealth(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not found".to_owned())?;
+    window
+        .set_content_protected(enabled)
+        .map_err(|error| error.to_string())?;
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn get_interview_prep(state: tauri::State<'_, Arc<InterviewPrepStore>>) -> InterviewPrepDocument {
+    state.snapshot()
+}
+
+#[tauri::command]
+fn save_interview_prep(
+    state: tauri::State<'_, Arc<InterviewPrepStore>>,
+    prep: InterviewPrepDocument,
+) -> Result<InterviewPrepDocument, String> {
+    state.save(prep).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn parse_interview_qa_text(raw: String) -> Vec<PrepQaItem> {
+    interview::parse_qa_import_text(&raw)
+}
+
+#[tauri::command]
+async fn import_resume_file(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        interview::read_resume_file(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn generate_interview_assist(
+    app: tauri::AppHandle,
+    request: InterviewAssistRequest,
+) -> Result<InterviewAssistResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let chat = ReqwestChatClient::new().map_err(interview::InterviewError::Chat)?;
+        interview::generate_interview_assist(
+            &app.state::<SettingsStore>(),
+            &app.state::<Arc<InterviewPrepStore>>(),
+            &chat,
+            request,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -418,6 +492,17 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        if let Err(error) = app.emit("interview-hotkey-trigger", ()) {
+                            tracing::debug!(?error, "interview hotkey had no listener");
+                        }
+                    }
+                })
+                .build(),
+        )
         .on_window_event(desktop::handle_window_event)
         .setup(|app| {
             let settings_path = app.path().app_config_dir()?.join("settings.json");
@@ -432,6 +517,9 @@ pub fn run() {
             let credentials = settings_store.credentials();
             app.manage(settings_store);
             let config_dir = app.path().app_config_dir()?;
+            let interview_prep = Arc::new(InterviewPrepStore::open(
+                config_dir.join(interview::PREP_DOCUMENT_NAME),
+            )?);
             let global_context = Arc::new(GlobalContextStore::open(
                 config_dir.join("global-context.json"),
             )?);
@@ -573,11 +661,19 @@ pub fn run() {
             ));
             app.manage(catalog);
             app.manage(global_context);
+            app.manage(interview_prep);
             app.manage(meeting_notes);
             app.manage(tray);
             app.manage(transcription);
             app.manage(translation);
             app.manage(model_manager);
+            {
+                use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
+                let shortcut = Shortcut::new(Some(Modifiers::ALT), Code::Space);
+                if let Err(error) = app.global_shortcut().register(shortcut) {
+                    tracing::warn!(%error, "could not register global Alt+Space shortcut");
+                }
+            }
             if startup_settings.desktop.start_recording_on_launch {
                 let recording = app.state::<RecordingService>();
                 if let Err(error) = recording.start_configured(startup_settings) {
@@ -593,8 +689,10 @@ pub fn run() {
             delete_recording,
             extract_global_context_draft,
             extract_meeting_context_draft,
+            generate_interview_assist,
             generate_session_analysis,
             get_global_context,
+            get_interview_prep,
             get_settings,
             get_model_status,
             get_recording_status,
@@ -602,17 +700,22 @@ pub fn run() {
             get_session_transcript,
             get_session_translation,
             get_transcription_status,
+            import_resume_file,
             install_model,
             list_provider_models,
             list_recording_history,
             list_transcription_models,
             open_recording_directory,
+            parse_interview_qa_text,
             retry_session_analysis,
             save_global_context,
+            save_interview_prep,
             save_session_context,
             save_settings,
             set_recording_languages,
             set_recording_source,
+            set_window_always_on_top,
+            set_window_stealth,
             start_recording,
             stop_recording,
             test_provider_settings

@@ -26,6 +26,7 @@ fn setup() -> (tempfile::TempDir, Session) {
                 translation: Default::default(),
             })),
             service,
+            speaker: TranscriptSpeaker::Unknown,
             status: Arc::new(RwLock::new(RecordingStatus::default())),
         },
     )
